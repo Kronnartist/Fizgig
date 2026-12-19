@@ -345,7 +345,10 @@ def write_report(desc, lora_path, stats, abl, output_html, labels, *, auto=None)
     pos = lambda b: order.index(b) if b in order else 10 ** 6
     parts = []
     if auto:
-        from fizgig.krea2.auto_profile import report_html
+        if auto.get("version") == 2:
+            from fizgig.krea2.prompt_profile import report_html
+        else:
+            from fizgig.krea2.auto_profile import report_html
         parts.append(report_html(auto))
 
     rf = stats["rank_for"]
@@ -520,14 +523,19 @@ def write_report(desc, lora_path, stats, abl, output_html, labels, *, auto=None)
             + (f'<meta name="fizgig-lora-hash" content="{lora_hash}">' if lora_hash else "")
             + f"<title>{_html.escape(title)} — {_html.escape(name)}</title><style>{_CSS}</style></head><body>"
             f"<h1>{_html.escape(name)}</h1><div class=\"sub\">{_html.escape(title)} · {stats['modules']} modules · "
-            f"{'measured by rendering' if abl is not None else 'weights only'} · "
+            f"{'measured by rendering' if abl is not None or auto else 'weights only'} · "
             f"{datetime.datetime.now():%d %b %Y %H:%M}</div>{''.join(parts)}</body></html>")
     os.makedirs(os.path.dirname(output_html) or ".", exist_ok=True)
     with open(output_html, "w", encoding="utf-8") as f:
         f.write(page)
 
     # sidecar: Repair Studio's inline panel ranks blocks; per-block measurements when there are any, else weights
-    if abl is not None and any(c.startswith("off:") for c, _ in abl["conds"]):
+    prompt_probes = auto and auto.get("version") == 2
+    if prompt_probes:
+        # A quick test measures whole groups. Don't attribute their result to individual blocks.
+        score = {p["label"]: abs(p["metrics"]["prompt"] - auto["screen"]["prompt"])
+                 for p in auto["probes"] if p["metrics"]}
+    elif abl is not None and any(c.startswith("off:") for c, _ in abl["conds"]):
         score = {c[4:]: v["change"] for c, v in abl["lost"]["trigger"].items() if c.startswith("off:")}
     else:
         score = {b: v["norm"] for b, v in stats["blocks"].items() if b != OUTSIDE}
@@ -536,9 +544,10 @@ def write_report(desc, lora_path, stats, abl, output_html, labels, *, auto=None)
     data = {
         "version": 2, "hash": lora_hash, "lora_path": lora_path, "lora_name": name,
         "created": datetime.datetime.now().isoformat(timespec="seconds"),
-        "architecture": desc.key, "profile_kind": "rendered" if abl is not None else "weights",
+        "architecture": desc.key, "profile_kind": "rendered" if abl is not None or auto else "weights",
         "html_report": os.path.basename(output_html),
-        "top_active_blocks": [{"name": b, "category": "", "pct": round(100 * max(v, 0.0) / s_tot, 1)}
+        "top_active_blocks": [{"name": b, "category": "prompt" if prompt_probes else "",
+                               "pct": round(100 * max(v, 0.0) / s_tot, 1)}
                               for b, v in ranked[:8]],
         "top_static_blocks": [{"name": b, "norm": round(v["norm"], 5)}
                               for b, v in sorted(stats["blocks"].items(), key=lambda kv: -kv[1]["norm"])[:8]],

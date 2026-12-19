@@ -2279,7 +2279,17 @@ img.see-through { background: repeating-conic-gradient(var(--pic-text) 0 25%,
 #pfPhotos button { position: absolute; top: 0; right: 0; padding: 0 4px; font-size: 9pt; }
 #pfLog { max-height: 360px; overflow: auto; white-space: pre-wrap; }
 #pfAuto [hidden] {display:none}
-#pfAuto .card-content {display:grid; gap:12px}
+#pfAuto .card-content {display:grid; grid-template-columns:minmax(0,1fr); gap:12px}
+#pfV2Settings, #pfV2File {display:grid; grid-template-columns:minmax(0,1fr); gap:12px; min-width:0; border:0; margin:0; padding:0}
+#pfV2Photos:empty, #pfAutoPick:empty {display:none}
+#pfV2Photos img {width:54px; height:54px; object-fit:cover; border-radius:4px}
+#pfV2Path {flex:1; min-width:140px}
+#pfV2Strength {width:80px}
+#pfV2Tests {padding:10px 12px; background:rgba(130,150,185,.08); border-radius:8px}
+#pfV2Tests summary {cursor:pointer; font-weight:600}
+#pfV2Prompts {box-sizing:border-box; width:100%; resize:vertical; margin:4px 0 10px; line-height:1.55}
+#pfAuto .pf-auto-line input {max-width:100%; box-sizing:border-box}
+#pfAutoStatus {overflow-wrap:anywhere; max-width:100%}
 .pf-auto-line, .pf-auto-line label {display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; min-width:0}
 .pf-auto-line select {max-width:100%}
 #pfAutoPick, #pfAutoResult {overflow-wrap:anywhere}

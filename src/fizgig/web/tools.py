@@ -219,7 +219,7 @@ def profile_prefill(lora):
     if not prompt:                       # no run on record (a downloaded LoRA): a portrait, as most profiled LoRAs are
         prompt = f"{trig + ', ' if trig else ''}a portrait photo of a person, natural light"
         class_prompt = "a portrait photo of a person, natural light"
-    return {"prompt": prompt, "class_prompt": class_prompt, "baselines": baselines}
+    return {"prompt": prompt, "class_prompt": class_prompt, "baselines": baselines, "trigger": trig}
 
 
 def _run_sample_prompt(lora, trig):
@@ -297,6 +297,9 @@ def run_profile(job, ticket=None):
         raise ValueError("Enter a prompt (with the LoRA's trigger word, if it has one).")
     # Keep the staging directory in the parent so Stop cleans up even a killed GPU worker.
     folder = os.path.dirname(os.path.abspath(lora)) if job.get("mode") == "auto" else None
+    if folder and job.get("export_root"):
+        folder = job["export_root"]
+        os.makedirs(folder, exist_ok=True)
     scratch = tempfile.TemporaryDirectory(prefix=".fizgig-profile-", dir=folder, ignore_cleanup_errors=True)
     try:
         path = os.path.join(scratch.name, "job.json")

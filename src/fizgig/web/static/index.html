@@ -1314,17 +1314,58 @@
               LoRA) and which cause bleed, and how much rank it really uses. Studio shows every report inline when it loads the same LoRA.</p>
           </div>
           <div id="pfAuto" class="section-card accent-card">
-            <div class="card-title">Krea 2 Auto Profiler <span class="run-badge" id="pfAutoBadge"></span></div>
+            <div class="card-title">Krea 2 Auto Profiler V2 <span class="run-badge" id="pfAutoBadge"></span></div>
             <div class="card-content">
-              <div class="pf-auto-line">
-                <label>Lab run <select id="pfAutoSource" aria-label="Krea 2 Lab run"></select></label>
-                <button id="pfAutoRefresh" class="btn btn-sm">Refresh</button>
-                <label>Size <select id="pfAutoSize"><option value="768">768 px</option><option value="1024">1024 px</option></select></label>
-              </div>
-              <div id="pfAutoPick" class="pf-auto-line"></div>
-              <div class="field-hint">Tests block groups with and without the trigger. Checks up to three mixes on
-                fresh seeds using your Turbo workbench settings. Up to 82 images for a standard Krea 2 LoRA.
-                Passing files go into AutoProfiler beside your checkpoints. The original stays intact.</div>
+              <div class="field-hint">Find the strongest prompt match that keeps the subject recognizable. Compare the original against new strengths and block settings on fresh scenes.</div>
+              <fieldset id="pfV2Settings">
+                <div class="pf-auto-line">
+                  <label>Source <select id="pfV2Input"><option value="run">Lab run</option><option value="file">LoRA file</option></select></label>
+                  <span class="pf-auto-line" id="pfV2Run">
+                    <select id="pfAutoSource" aria-label="Krea 2 Lab run"></select>
+                    <button id="pfAutoRefresh" class="btn btn-sm">Refresh</button>
+                  </span>
+                  <label>Size <select id="pfAutoSize"><option value="768">768 px</option><option value="1024">1024 px</option></select></label>
+                  <label>Search <select id="pfV2Depth"><option value="quick">Quick</option><option value="deep">Deep</option><option value="ultimate">Ultimate</option></select></label>
+                </div>
+                <div id="pfAutoPick" class="pf-auto-line"></div>
+                <div id="pfV2File" hidden>
+                  <div class="pf-auto-line">
+                    <input type="text" class="w-path" id="pfV2Path" aria-label="Krea 2 LoRA file" placeholder="Krea 2 LoRA (.safetensors)">
+                    <button class="btn btn-sm" id="pfV2Choose">Choose LoRA</button>
+                  </div>
+                  <div class="pf-auto-line">
+                    <label>Subject <select id="pfV2Kind"><option value="person">Person</option><option value="object">Object or character</option><option value="style">Style</option></select></label>
+                    <label>Trigger <input id="pfV2Trigger" type="text" placeholder="From file if available" maxlength="120"></label>
+                    <label>Strength <input id="pfV2Strength" type="number" min="0.1" max="2" step="0.01" value="1.00"></label>
+                  </div>
+                  <div class="pf-auto-line">
+                    <button class="btn btn-sm" id="pfV2Add">Add reference</button>
+                    <button class="btn btn-sm" id="pfV2Clear">Clear</button>
+                    <span class="field-hint" id="pfV2RefHint"></span>
+                  </div>
+                  <div id="pfV2Photos" class="pf-auto-line"></div>
+                </div>
+                <div class="pf-auto-line">
+                  <label id="pfV2SubjectRow">Prompt subject <input type="text" id="pfV2Subject" maxlength="80" placeholder="person"></label>
+                  <span id="pfV2Estimate" class="field-hint"></span>
+                </div>
+                <div class="pf-auto-line">
+                  <label><input type="checkbox" id="pfV2TwoWay" checked> Two-way prompt tests</label>
+                  <span class="field-hint">Render both versions of each validation pair with the same seed to check that the image changes as requested.</span>
+                </div>
+                <details id="pfV2Tests">
+                  <summary>Review and edit test prompts</summary>
+                  <p class="field-hint">Use 4 to 10 lines without the trigger. The first two guide the search. The rest test the finalists. Use {subject} for the prompt subject. After | add a version with one detail changed. Both are scored. With two-way tests on, both are rendered from line 3 onward.</p>
+                  <textarea id="pfV2Prompts" rows="8" maxlength="8000" spellcheck="false" aria-label="Test prompts"></textarea>
+                  <div class="pf-auto-line">
+                    <button class="btn btn-sm" id="pfV2Default">Use defaults</button>
+                    <button class="btn btn-sm" id="pfV2Save">Save prompts on this device</button>
+                    <button class="btn btn-sm" id="pfV2Restore">Load saved prompts</button>
+                    <span class="field-hint" id="pfV2Saved" aria-live="polite"></span>
+                  </div>
+                </details>
+              </fieldset>
+              <div class="field-hint">OpenCLIP estimates scene fit. Check the pictures for precise details. If strength alone wins, keep the original and use the recommended strength. Only passing block changes get a new file.</div>
               <div class="pf-auto-line">
                 <button id="pfAutoStart" class="btn btn-primary" disabled>Start Auto Profiler</button>
                 <button id="pfAutoStop" class="btn" hidden>Cancel</button>

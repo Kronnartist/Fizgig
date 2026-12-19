@@ -905,6 +905,11 @@ class _AdaFace:
         faces, pad, img = self.backend.raw_faces(bgr, with_image=True)
         if details is not None:
             details["count"] = len(faces)
+            # Let callers distinguish tiny faces in the background from a second subject.
+            areas = sorted((float((f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1])) for f in faces),
+                           reverse=True)
+            if len(areas) > 1 and areas[0] > 0:
+                details["second_area_ratio"] = areas[1] / areas[0]
         if not faces:
             return None, None
         f = max(faces, key=lambda x: (x.bbox[2] - x.bbox[0]) * (x.bbox[3] - x.bbox[1]))

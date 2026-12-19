@@ -5060,10 +5060,112 @@ async function profilerOpen() {
   profilerPoll();
 }
 
+function pfDirect() { return $("pfV2Input").value === "file"; }
+function pfV2Kind() { return pfDirect() ? $("pfV2Kind").value : "person"; }
+function pfV2Key() { return "fizgig.krea2.tests." + pfV2Kind(); }
+function pfV2Estimate() {
+  const lines = $("pfV2Prompts").value.split("\n").filter(line => line.trim());
+  const n = lines.length, twoWay = $("pfV2TwoWay").checked;
+  const extra = twoWay ? lines.slice(2).filter(l => l.includes("|")).length : 0;
+  const scenes = n - 2 + extra;
+  const [screen, seeds, variants] = {quick: [44, 1, 7], deep: [148, 2, 7], ultimate: [512, 3, 10]}[$("pfV2Depth").value];
+  $("pfV2Estimate").textContent = n < 4 || n > 10 ? "Enter 4 to 10 scenes." :
+    twoWay && !extra ? "Add an alternative after | on line 3 or later, or turn off two-way tests." :
+    (screen === 44 ? "Block groups" : "Individual blocks") + " · " + scenes + " validation prompts × " + seeds +
+    (seeds === 1 ? " seed" : " seeds") + " · Up to " + (screen + 2 * scenes * seeds * variants) + " renders for 33 blocks";
+}
+
+function pfV2Prompts(reset = false) {
+  const pf = S.pf, kind = pfV2Kind();
+  pf.custom = pf.custom || {};
+  if (pf.suite && pf.suite !== kind) pf.custom[pf.suite] = $("pfV2Prompts").value;
+  const defaults = pf.suites?.[kind]?.join("\n") || "";
+  if (reset || pf.suite !== kind || !pf.suite) {
+    $("pfV2Prompts").value = reset ? defaults : pf.custom[kind] ?? defaults;
+    pf.suite = defaults ? kind : null;
+    $("pfV2Saved").textContent = "";
+  }
+  $("pfV2SubjectRow").hidden = kind === "style";
+  $("pfV2RefHint").textContent = kind === "person" ? "1–12 photos of one person. Include different views." :
+    "1–12 examples. Visual similarity scores the whole image, including the background.";
+  pfV2Estimate();
+}
+
+function pfV2Photos() {
+  const photos = S.pf.v2Photos || [];
+  $("pfV2Photos").replaceChildren(...photos.map((path, i) =>
+    el("button", {class: "btn btn-sm", title: "Remove " + path, onclick: () => {
+      photos.splice(i, 1); pfV2Photos();
+    }}, el("img", {src: "/api/thumb?path=" + encodeURIComponent(path) + "&t=" + encodeURIComponent(TOKEN),
+                   alt: "Remove reference " + (i + 1)}))));
+}
+
+function pfV2Options() {
+  const result = {input: $("pfV2Input").value, depth: $("pfV2Depth").value, kind: pfV2Kind(),
+    two_way: $("pfV2TwoWay").checked, subject: $("pfV2Subject").value.trim(), prompts: $("pfV2Prompts").value.trim()};
+  if (!result.prompts) throw new Error("Enter your test scenes or choose Use defaults.");
+  if (pfDirect()) Object.assign(result, {lora: $("pfV2Path").value.trim(), trigger: $("pfV2Trigger").value.trim(),
+    strength: Number($("pfV2Strength").value), photos: S.pf.v2Photos || []});
+  return result;
+}
+
+function wirePromptProfile() {
+  const chooseFile = async path => {
+    $("pfV2Path").value = path;
+    $("pfV2Trigger").value = "";
+    $("pfV2Strength").value = "1.00";
+    S.pf.v2Photos = [];
+    pfV2Photos();
+    const r = await api("/api/profile/prefill?path=" + encodeURIComponent(path)).catch(() => ({}));
+    if ($("pfV2Path").value !== path) return;
+    if (!$("pfV2Trigger").value) $("pfV2Trigger").value = r.trigger || "";
+    if (!S.pf.v2Photos.length && r.baselines?.length) S.pf.v2Photos = r.baselines.slice(0, 12);
+    pfV2Photos();
+  };
+  $("pfV2Choose").onclick = () => pick($("pfV2Path").value || loraStart(), false, chooseFile);
+  $("pfV2Path").onchange = () => chooseFile($("pfV2Path").value.trim());
+  $("pfV2Add").onclick = () => pick(S.pf.v2Photos?.at(-1) || S.imageFolder || refStart() || "", false, p => {
+    const photos = S.pf.v2Photos = S.pf.v2Photos || [];
+    if (photos.length < 12 && !photos.includes(p)) photos.push(p);
+    pfV2Photos();
+  });
+  $("pfV2Clear").onclick = () => { S.pf.v2Photos = []; pfV2Photos(); };
+  $("pfV2Input").onchange = $("pfV2Kind").onchange = () => {
+    $("pfV2Subject").value = "";
+    pfAutoPick();
+  };
+  $("pfV2TwoWay").onchange = $("pfV2Depth").onchange = $("pfV2Prompts").oninput = pfV2Estimate;
+  $("pfV2Default").onclick = () => pfV2Prompts(true);
+  $("pfV2Save").onclick = () => {
+    try {
+      localStorage.setItem(pfV2Key(), $("pfV2Prompts").value);
+      $("pfV2Saved").textContent = "Saved for this subject type.";
+    } catch (e) { $("pfV2Saved").textContent = "Local storage unavailable."; }
+  };
+  $("pfV2Restore").onclick = () => {
+    try {
+      const saved = localStorage.getItem(pfV2Key());
+      if (saved) $("pfV2Prompts").value = saved;
+      $("pfV2Saved").textContent = saved ? "Restored." : "No saved prompts for this type.";
+      pfV2Estimate();
+    } catch (e) { $("pfV2Saved").textContent = "Local storage unavailable."; }
+  };
+}
+
 function pfAutoPick() {
   const row = S.pf.runs?.find(r => r.id === $("pfAutoSource").value);
   const view = $("pfAutoPick");
   view.replaceChildren();
+  $("pfV2File").hidden = !pfDirect();
+  $("pfV2Run").hidden = view.hidden = pfDirect();
+  $("pfV2Subject").placeholder = pfV2Kind() === "object" ? "e.g. teapot" : pfDirect() ? "person" : row?.subject || "person";
+  pfV2Prompts();
+  if (pfDirect()) {
+    $("pfAutoStart").disabled = !!S.pf.busy;
+    $("pfAutoBadge").textContent = "Krea 2";
+    $("pfAutoStart").textContent = "Start Auto Profiler";
+    return;
+  }
   $("pfAutoStart").disabled = S.pf.busy || !row || !!row.error;
   $("pfAutoStart").textContent = row?.state === "running" ? "Queue after training" : "Start Auto Profiler";
   $("pfAutoBadge").textContent = row?.state || "";
@@ -5084,7 +5186,11 @@ function pfAutoPick() {
 async function pfAutoSources() {
   const list = $("pfAutoSource"), prev = list.value;
   try {
-    S.pf.runs = (await api("/api/profile/auto")).runs;
+    const response = await api("/api/profile/auto");
+    if (!response.suites) throw new Error("The running server needs V2.");
+    if (!S.pf.suites && !response.runs.length) $("pfV2Input").value = "file";
+    S.pf.suites = response.suites;
+    S.pf.runs = response.runs;
     list.replaceChildren(...S.pf.runs.map(r => el("option", {value: r.id, text: r.name})));
     if (S.pf.runs.some(r => r.id === prev)) list.value = prev;
     pfAutoPick();
@@ -5100,7 +5206,8 @@ function pfAutoStatus(st, busy) {
   const auto = st.result?.auto, status = $("pfAutoStatus");
   for (const id of ["pfAutoSource", "pfAutoSize", "pfAutoRefresh"]) $(id).disabled = busy;
   const row = S.pf.runs?.find(r => r.id === $("pfAutoSource").value);
-  $("pfAutoStart").disabled = busy || !row || !!row.error;
+  $("pfV2Settings").disabled = busy;
+  $("pfAutoStart").disabled = busy || !S.pf.suites || (!pfDirect() && (!row || !!row.error));
   $("pfAutoStop").hidden = !busy;
   $("pfAutoStop").textContent = st.state === "waiting" ? "Cancel queue" : "Stop profile";
   status.textContent = busy ? st.text : st.state === "failed" ? "Profile failed. See the log below." :
@@ -5113,7 +5220,8 @@ function pfAutoStatus(st, busy) {
   const result = $("pfAutoResult");
   result.replaceChildren();
   if (!auto) return;
-  result.append(el("strong", {text: "Epoch " + auto.epoch + " · Load at " + auto.strength.toFixed(2)}));
+  const source = auto.epoch ? "Epoch " + auto.epoch : auto.source;
+  result.append(el("strong", {text: "Last result · " + source + " · Load at " + (auto.use_at ?? auto.strength).toFixed(3)}));
   if (auto.reason) result.append(el("p", {text: auto.reason}));
   for (const item of auto.exports) result.append(el("code", {text: item.roles.join(" / ") + " → " + item.path}));
   if (row?.state === "running") pfAutoSources();
@@ -5181,12 +5289,14 @@ async function profilerPoll() {
 
 function wireProfiler() {
   if ($("pfAuto")) {
-    $("pfAutoSource").onchange = pfAutoPick;
+    wirePromptProfile();
+    $("pfAutoSource").onchange = () => { $("pfV2Subject").value = ""; pfAutoPick(); };
     $("pfAutoRefresh").onclick = pfAutoSources;
     $("pfAutoStart").onclick = async () => {
       $("pfAutoStart").disabled = true;
       try {
-        await api("/api/profile/auto", {id: $("pfAutoSource").value, size: Number($("pfAutoSize").value)});
+        await api("/api/profile/auto", {id: pfDirect() ? "" : $("pfAutoSource").value,
+          size: Number($("pfAutoSize").value), options: pfV2Options()});
         await profilerPoll();
       } catch (e) {
         $("pfAutoStatus").textContent = e.message;
@@ -9732,7 +9842,8 @@ async function studioPollOnce() {
   const pr = st.profile;
   $("stProfile").style.display = pr ? "" : "none";
   if (pr) {
-    $("stProfileLine").textContent = `${pr.lora_name} · profiled ${pr.created} · most active blocks:`;
+    const metric = pr.blocks.some(b => b.category === "prompt") ? "share of absolute prompt score changes" : "most active blocks";
+    $("stProfileLine").textContent = `${pr.lora_name} · profiled ${pr.created} · ${metric}`;
     const col = {"Style+Comp": "blue", "Style/ID": "teal", Identity: "green", "ID/Detail": "olive", Details: "orange",
       style_composition: "blue", style_ident_overlap: "teal", identity: "green", ident_details_overlap: "olive",
       details: "orange"};

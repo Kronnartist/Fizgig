@@ -77,6 +77,11 @@ def main(job_path):
         stats = weight_stats(desc, lora)
         labels = {b.id: b.label for g in desc.load_driver().block_map() for b in g.blocks}
         if mode != "weights":
+            v2 = mode == "auto" and job["auto"].get("version") == 2
+            if v2:
+                from fizgig.krea2 import prompt_profile
+                live.update("Checking references and preparing the local prompt scorer")
+                scorer = prompt_profile.Scorer(job)
             plan = dict(job["plan"])
             if plan.pop("use_checkpoint_sampling", False):
                 ck = desc.preview_checkpoint()
@@ -91,6 +96,8 @@ def main(job_path):
                 eng.preview_settings = job["settings"]
             eng.ensure_pipeline(**plan)
             eng.load_primary(lora)
+            if v2 and eng.is_model_eq():
+                raise ValueError("Choose a Krea 2 LoRA. Model EQ files use a different strength scale.")
             if mode == "auto":
                 from fizgig.krea2.auto_profile import optimize
                 t0 = time.time()
@@ -102,10 +109,13 @@ def main(job_path):
                     out("P", done=done, total=total, text=message)
 
                 out("P", text="Checking references and preparing the prompt pairs...")
-                live.update("Checking the three references and encoding prompts")
+                live.update("Preparing reference comparisons and encoding prompts")
                 with torch.no_grad():
-                    abl, auto = optimize(eng, job, auto_progress, live.preview)
-                log.append(f"Auto Profiler | epoch {auto['epoch']} | load strength {auto['strength']:.2f} | "
+                    if v2:
+                        auto = prompt_profile.optimize(eng, job, stats, auto_progress, live, scorer)
+                    else:
+                        abl, auto = optimize(eng, job, auto_progress, live.preview)
+                log.append(f"Auto Profiler | {stem} | load strength {auto.get('use_at', auto['strength']):.2f} | "
                            f"{auto['renders']} renders")
                 if auto.get("reason"):
                     log.append(auto["reason"])
@@ -175,7 +185,8 @@ def main(job_path):
                 parts.append(f"gives {100 * max(cls[w]['score'], 0):.0f}% of the bleed")
             lines.append(f"  {l}: {', '.join(parts)}. {vd[w][1]}.")
     out("DONE", report=html, sidecar=sidecar, lines=lines,
-        auto={k: auto.get(k) for k in ("epoch", "strength", "renders", "exports", "reason")} if auto else None)
+        auto={k: auto.get(k) for k in ("epoch", "strength", "renders", "exports", "reason",
+                                     "use_at", "source", "winner", "version")} if auto else None)
 
 
 if __name__ == "__main__":

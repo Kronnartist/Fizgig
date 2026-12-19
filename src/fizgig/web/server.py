@@ -789,11 +789,27 @@ def _studio_queue_busy():
     return ""
 
 
-def _auto_profile(run_id, size):
-    """Only a selected Krea 2 run. The worker can start once training and calibration exit."""
+def _auto_profile(run_id, size, options=None):
+    """Resolve the selected run or standalone LoRA again when the GPU becomes free."""
     from fizgig.web import auto_profile, tools
 
+    if options is not None and not isinstance(options, dict):
+        raise ValueError("Invalid Auto Profiler settings.")
+    direct = options is not None and options.get("input") == "file"
+
+    def prepare(rec):
+        if direct:
+            return auto_profile.standalone(options, size)
+        job = auto_profile.prepare(rec, size)
+        if options is not None:
+            if options.get("kind", "person") != "person":
+                raise ValueError("Use a standalone file to test object and style LoRAs.")
+            auto_profile.configure(job, options)
+        return job
+
     def lookup():
+        if direct:
+            return {"lora": os.path.basename(str(options.get("lora", "")))}
         records = history.runs()
         rec = next((r for r in records if r.get("id") == run_id), None)
         if not rec or rec.get("family") != "krea2":
@@ -813,7 +829,7 @@ def _auto_profile(run_id, size):
             if _run.get("history_id") != run_id:
                 raise ValueError("Queue this profile in the app running the training job.")
     else:
-        auto_profile.prepare(initial, size)
+        prepare(initial)
 
     def dispatch(ticket):
         with _claim:  # serialize with Start, Continue, and the training queue
@@ -825,7 +841,9 @@ def _auto_profile(run_id, size):
             why = _studio_queue_busy()
             if why or studio.generating() or studio.status().get("frank_saving"):
                 return why or "Waiting for Studio to finish."
-            job = auto_profile.prepare(rec, size)
+            job = prepare(rec)
+            if direct:
+                job["export_root"] = default_output_dir()
             desc = get_family("krea2")
             prefs = load_prefs()
             plan, settings, _, problems = studio.plan(desc, prefs, pref_path, fast=True, samples=_studio_samples(desc))
@@ -4085,7 +4103,7 @@ class Handler(BaseHTTPRequestHandler):
                                                      "follow_steps", "follow_cfg", "follows_samples")})
         if path == "/api/profile/auto":
             from fizgig.web import auto_profile
-            return self.json({"runs": auto_profile.sources(history.runs())})
+            return self.json({"runs": auto_profile.sources(history.runs()), "suites": auto_profile.SUITES})
         if path == "/api/profile/info":             # Profiler: the models that offer it
             from fizgig.web import tools
             return self.json({"families": [{"key": d.key, "name": d.display_name} for d in tools.families("profiler")]})
@@ -5934,7 +5952,7 @@ class Handler(BaseHTTPRequestHandler):
                 label, lpath, _png = rendered[max(0, min(i, len(rendered) - 1))]
                 return self.json({"path": royale.promote(lpath, label, run, folder, str(b.get("name") or ""))})
             if path == "/api/profile/auto":
-                _auto_profile(str(b.get("id") or ""), int(b.get("size") or 768))
+                _auto_profile(str(b.get("id") or ""), int(b.get("size") or 768), b.get("options"))
                 return self.json({"ok": True})
             if path == "/api/profile/run":
                 from fizgig.web import tools

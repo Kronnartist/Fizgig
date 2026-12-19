@@ -80,43 +80,98 @@ Both schedules reuse matching measurements on resume. **Refresh results** shows 
 
 Reports live under `<output>/krea2_lab/<run>/report.json`, alongside the RAW images and paired PNGs. They contain prompts, reference filenames and measured settings. They are separate from the training checkpoints. Remove this folder separately when clearing an experiment.
 
-## Auto Profiler for a Krea 2 person LoRA
+## Krea 2 Auto Profiler V2
 
-On **Profiler**, choose a Lab run under **Krea 2 Auto Profiler**. Check the three reference photos,
-trigger, epoch and load strength. Use **768 px** for a first pass or **1024 px** to test at higher
-resolution. Choose **Start Auto Profiler** for a saved run or **Queue after training** while it trains.
-Keep Fizgig open. The queue is local to that app session and waits for a successful finish, including
-any scheduled strength calibration. A pause, stop or failure cancels the automatic start. The original
-checkpoints and training settings stay in place.
+Use **Profiler → Krea 2 Auto Profiler V2** to compare a trained LoRA against different strengths
+and block settings. The goal is a closer match to your prompts while preserving the person, object
+or style. Auto Profiler does not retrain the LoRA. It can recommend keeping the original.
 
-**Live previews** shows the six most recent renders and an estimated time remaining. The page refreshes
-every four seconds. After completion, **Compare results** opens the report in the same location. The
-report contains generated face previews. Keep it private if you share a machine.
+### Choose a starting file
 
-The profiler selects the calibrated Turbo winner from the latest Lab prompt recipe when available.
-Otherwise it uses the best available Turbo face score at 1.00 on that recipe. Three original photos,
-one person, a named trigger and a configured Turbo workbench are required. The Studio sampling model
-can differ from the training preview model. Compare scores within the same report.
+- **Lab run** uses the calibrated Turbo pick for the latest Lab recipe or the strongest saved
+  Turbo likeness measured at 1.00 for that recipe. Check the epoch, trigger, strength and three
+  original reference photos. This source is for single-person runs. **Queue after training** waits
+  for training and calibration to finish successfully. Keep the app open. Pausing, stopping or a
+  failure cancels the queued start.
+- **LoRA file** accepts a recognized Krea 2 `.safetensors` file, including a specific saved epoch or a
+  downloaded LoRA. Confirm its trigger, starting strength (0.10 to 2.00) and 1 to 12 local references.
+  Model EQ files and LoRAs without a distinct trigger are unsupported. **Person** uses AdaFace
+  and requires one clear face per reference. Include several angles. Each represented view gets
+  equal weight. **Object or character** and **Style** use OpenCLIP on the whole reference image.
+  Vary backgrounds and compositions so they do not dominate the comparison.
 
-- The opening portrait uses seed 1234, with and without the trigger. It tests the complete LoRA, the
-  base, each group alone and each group removed. Changes in resemblance without the trigger estimate
-  identity bleed. The search screens up to five combinations of block multipliers.
-- Up to three candidates are saved temporarily, reloaded with neutral sliders and compared to the
-  original on a waist-up and a candid prompt, each with seeds 5678 and 9012. This takes up to 82
-  renders for nine groups. If an original pair lacks a single scorable face, the profiler tries
-  up to two fixed backup seeds before opening any candidate. It tests fewer finalists when needed to
-  stay within budget. All mixes use the same final pairs. An incomplete original stops exports and
-  incomplete measurements on a candidate disqualify it.
-- Both mean and worst-view likeness must hold, and average bleed must stay level or fall. A drop in
-  likeness or increase in bleed over 0.02 on any paired test fails. A passing candidate needs at
-  least 0.005 mean likeness gain or 0.01 mean bleed reduction. These are practical heuristics.
-  Check the images for facial detail, expression, prompt following and artifacts.
+Set a Krea 2 Turbo checkpoint or Turbo LoRA in Preferences. The job waits for Studio to finish
+any active render. Comparisons use the same Studio settings throughout. Try **Quick** at **768 px**
+first. Select **1024 px** to evaluate the file at that resolution.
 
-Distinct winning files go under **AutoProfiler** beside the checkpoints. Identity Max prioritizes
-average likeness, Balanced includes the weakest view and bleed, and Low Bleed prioritizes the drop
-in unprompted resemblance. A single file can win multiple categories. Use the reported global
-strength on the exported copy. The file already contains the block multipliers. If nothing passes,
-keep the original. The report and JSON measurements are still saved in the profiles folder.
+### Test the changes that matter to you
+
+Expand **Review and edit test prompts**. Choose 4 to 10 distinct lines. The first two guide the
+search. All later lines are reserved for the final comparison. Use examples from your actual work.
+Leave out the trigger. The profiler adds it for generation and leaves it out of the scoring text.
+Use `{subject}` to insert the prompt subject. For a person test, for example, set it to `person`.
+
+```text
+a {subject} in a red sweater in a cafe | a {subject} in a blue sweater in a cafe
+a {subject} playing guitar in a park | a {subject} playing violin in a park
+a {subject} holding a yellow umbrella | a {subject} holding a green umbrella
+a side profile photo of a {subject} | a front-facing photo of a {subject}
+a {subject} reading in a library | a {subject} reading at the beach
+a {subject} with a black dog | a {subject} with a white dog
+```
+
+After `|`, change one detail you want to test. Keep both descriptions short enough for the
+77-token CLIP context including special tokens. Long prompts are rejected to avoid silently
+ignoring details. **Save prompts on this device** stores one set per subject type in this browser.
+It can be restored with **Load saved prompts**. Saved prompts stay on this device.
+
+**Two-way prompt tests** is on by default. From line three onward, each paired line generates
+both versions with the same seed, each with and without the trigger. One-way mode only renders
+the left description and still scores against both. A line without an alternative checks overall
+prompt fit. Include at least one validation pair for two-way mode.
+
+| Search | Block tests | Search seeds | Validation seeds | One-way renders | Two-way renders |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Quick | Groups | 1 | 1 | ≤ 100 | ≤ 156 |
+| Deep | Individual | 1 | 2 | ≤ 260 | ≤ 372 |
+| Ultimate | Individual | 2 | 3 | ≤ 752 | ≤ 992 |
+
+These upper bounds assume the six default lines and 33 active blocks. They include strength
+comparisons and one replacement seed per unscorable original group. The panel updates the
+estimate as you edit the lines. The actual run can be shorter. Ultimate tests more combinations
+and seeds. It does not guarantee a better file.
+
+### Read the decision
+
+**Live previews** shows the current render, a matching original where available, scores and estimated
+time remaining. It refreshes every four seconds. **Compare results** opens the finished HTML report.
+The profiles folder also holds JSON measurements. The report includes generated pictures and
+the files include prompts and local paths. Review before sharing.
+
+1. The search checks strength alone and measures what happens when each block or group is
+   reduced. It normalizes the total magnitude of the LoRA updates to separate redistribution
+   from changing global strength. The block table shows the estimated effect of reducing each
+   group on the first two scenes. Studio ranks groups by absolute change in prompt score.
+2. Finalists are saved temporarily and reloaded with neutral sliders. They must pass against the
+   starting file and, if strength changed, against that file at the proposed strength. The same
+   validation prompts and seeds are used in each comparison. If the original cannot be scored,
+   both directions get one shared replacement seed. Incomplete results cannot win.
+3. **Prompt fit** is OpenCLIP image-to-text similarity. **Margin** is the score for the requested
+   description minus the score for its alternative. **Response** averages both directions for a
+   seed. This cancels a fixed preference for one description. A positive response suggests the
+   images changed in the requested direction. Inspect the pictures to check exact colors, object
+   counts, text, actions, left and right, facial details and artifacts.
+4. With the trigger, average prompt fit, margin and reference similarity must hold or improve.
+   Two-way response must stay positive on average and cannot decline on average. A previously
+   positive response or margin cannot turn nonpositive. The checks also limit individual losses,
+   loss of requested head angles and extra resemblance without the trigger. View estimates use
+   coarse facial landmarks. The tolerances are heuristics. Scores are comparable within a run.
+5. Passing candidates are ranked by prompt fit, then margin, reference similarity and lower
+   resemblance without the trigger. If strength alone wins, load the original at the displayed
+   strength. Only a winning block change creates a new `*_Prompt.safetensors` file. Use neutral
+   block sliders and the reported global strength. **AutoProfiler** sits beside the Lab checkpoints
+   for Lab runs and under the default LoRA output directory for standalone files. The source file
+   stays intact.
 
 ## Comparing ranks, learning rates and blocks
 

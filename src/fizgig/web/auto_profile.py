@@ -79,7 +79,8 @@ def prepare(record, size=768):
         raise ValueError("The trigger also occurs in a control prompt. Choose a distinct trigger.")
     return dict(family="krea2", mode="auto", lora=str(path), baselines=list(map(str, photos)),
                 prompt=f"{trigger}, {controls[0]}", class_prompt=controls[0], size=size,
-                auto=dict(source=source, epoch=row["epoch"], strength=scale, trigger=trigger, controls=controls))
+                auto=dict(source=source, epoch=row["epoch"], strength=scale, trigger=trigger,
+                          subject=subject, controls=controls))
 
 
 def sources(records):
@@ -107,10 +108,115 @@ def sources(records):
                 job = prepare(rec)
                 a = job["auto"]
                 item.update(epoch=a["epoch"], strength=a["strength"], source=a["source"],
-                            file=Path(job["lora"]).name, trigger=a["trigger"], photos=job["baselines"])
+                            file=Path(job["lora"]).name, trigger=a["trigger"], subject=a["subject"], photos=job["baselines"])
             except (OSError, ValueError, TypeError, AttributeError, KeyError) as exc:
                 item["error"] = str(exc)[:220]
         items.append(item)
         if len(items) >= 24:
             break
     return items
+
+
+
+# First two scenes guide the search. The rest stay unseen until the final comparison.
+# A second description tests the requested attribute against a plausible alternative.
+SUITES = {
+    "person": [
+        "a photo of a {subject} holding a red umbrella in the rain | a photo of a {subject} holding a blue umbrella in the rain",
+        "a {subject} in a white shirt reading a book in a library | a {subject} in a white shirt using a laptop in a library",
+        "a smiling {subject} wearing a yellow coat in a snowy forest | a smiling {subject} wearing a black coat in a snowy forest",
+        "a three-quarter portrait of a {subject} on a beach at sunset | a three-quarter portrait of a {subject} on a beach at noon",
+        "a {subject} in a green jacket playing an acoustic guitar | a {subject} in a green jacket playing a violin",
+        "a side profile photograph of a {subject} in a quiet cafe | a front-facing photograph of a {subject} in a quiet cafe",
+    ],
+    "object": [
+        "a {subject} on a red background | a {subject} on a blue background",
+        "a {subject} on a wooden table next to a book | a {subject} on a wooden table next to a lamp",
+        "a {subject} on sand by the ocean | a {subject} on snow in the mountains",
+        "a close-up of a {subject} surrounded by pink roses | a close-up of a {subject} surrounded by sunflowers",
+        "a {subject} in a modern kitchen at night | a {subject} in a modern kitchen in daylight",
+        "an overhead view of a {subject} on a striped blanket | an overhead view of a {subject} on a checkered blanket",
+    ],
+    "style": [
+        "a red sailboat at sea under a cloudy sky | a yellow sailboat at sea under a cloudy sky",
+        "a black cat on a windowsill | a black dog on a windowsill",
+        "a city street at night in the rain | a sunny city street at noon",
+        "a bowl of lemons on a blue table | a bowl of apples on a blue table",
+        "a snowy mountain cabin among pine trees | a wooden cabin on a tropical beach",
+        "a dancing figure in a green dress | a dancing figure in a red dress",
+    ],
+}
+
+
+def configure(job, options):
+    """V2 takes local test descriptions. A blank line never counts as a test."""
+    if not isinstance(options, dict):
+        raise ValueError("Invalid prompt test settings.")
+    kind, depth = options.get("kind", "person"), options.get("depth", "quick")
+    if kind not in SUITES or depth not in ("quick", "deep", "ultimate"):
+        raise ValueError("Choose a supported subject and search depth.")
+    spec = job["auto"]
+    trigger = spec["trigger"]
+    if not trigger or len(trigger) > 120 or any(ch in trigger for ch in "\r\n|"):
+        raise ValueError("Enter a single trigger for the LoRA.")
+    subject = str(options.get("subject") or "").strip() or spec.get("subject", "person")
+    if not subject or len(subject) > 80 or any(ch in subject for ch in "\r\n|{}"):
+        raise ValueError("Enter a short, plain subject description.")
+    text = options.get("prompts") or "\n".join(SUITES[kind])
+    if not isinstance(text, str) or len(text) > 8000:
+        raise ValueError("Enter up to 8,000 characters of test prompts.")
+    if kind == "object" and "{subject}" in text and not str(options.get("subject") or "").strip():
+        raise ValueError("Name the object or character to use for {subject}.")
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not 4 <= len(lines) <= 10:
+        raise ValueError("Use 4 to 10 scenes. The first two guide the search and the rest check the finalists.")
+    scenes, seen = [], set()
+    for i, line in enumerate(lines, 1):
+        fields = [p.replace("{subject}", subject).strip() for p in line.split("|")]
+        if len(fields) > 2 or not all(fields) or any(len(p) > 450 for p in fields):
+            raise ValueError(f"Scene {i} needs a short prompt and at most one alternative separated by |.")
+        if any(re.search(r"(?<!\w)" + re.escape(trigger) + r"(?!\w)", p, re.I) for p in fields):
+            raise ValueError(f"Remove the trigger from scene {i}. It is added automatically.")
+        keys = {" ".join(p.casefold().split()) for p in fields}
+        if len(keys) != len(fields) or seen.intersection(keys):
+            raise ValueError(f"Use distinct prompts and alternatives. Check scene {i}.")
+        seen.update(keys)
+        scenes.append(dict(prompt=fields[0], contrast=fields[1] if len(fields) == 2 else ""))
+    job.update(prompt=f"{trigger}, {scenes[0]['prompt']}", class_prompt=scenes[0]["prompt"])
+    two_way = options.get("two_way", False) is True
+    if two_way:
+        reverse = [dict(prompt=s["contrast"], contrast=s["prompt"], reverse_of=i)
+                   for i, s in enumerate(scenes) if i >= 2 and s["contrast"]]
+        if not reverse:
+            raise ValueError("Add an alternative after | on a validation line (3 or later), or turn off two-way tests.")
+        scenes.extend(reverse)
+    spec.update(version=2, kind=kind, depth=depth, scenes=scenes, two_way=two_way, subject=subject)
+    return job
+
+
+def standalone(options, size):
+    """Use any local Krea 2 adapter, including files without Lab history. No client output paths."""
+    from fizgig.families.registry import family_of_lora
+    from fizgig.utils.st_meta import read_metadata
+
+    path = Path(str(options.get("lora", ""))).resolve()
+    if size not in (768, 1024) or path.suffix.lower() != ".safetensors" or not path.is_file():
+        raise ValueError("Choose an existing Krea 2 .safetensors file and a supported size.")
+    if getattr(family_of_lora(str(path)), "key", "") != "krea2":
+        raise ValueError("This file was not recognized as a Krea 2 LoRA.")
+    md = read_metadata(str(path)) or {}
+    trigger = str(options.get("trigger") or md.get("modelspec.trigger_phrase")
+                  or md.get("ss_trigger_word") or "").strip(" ,")
+    scale = float(options.get("strength", 1.))
+    if not .1 <= scale <= 2:
+        raise ValueError("Starting strength must be between 0.10 and 2.00.")
+    refs = options.get("photos")
+    if not isinstance(refs, list) or not 1 <= len(refs) <= 12:
+        raise ValueError("Choose 1 to 12 reference images.")
+    paths = [Path(str(photo)).resolve() for photo in refs]
+    if len(set(paths)) != len(paths) or any(not p.is_file() or p.suffix.lower() not in
+                                           {".jpg", ".jpeg", ".png", ".webp", ".bmp"} for p in paths):
+        raise ValueError("Select distinct, readable reference images.")
+    spec = dict(source=path.name, epoch=None, trigger=trigger, strength=scale)
+    return configure(dict(family="krea2", mode="auto", size=size, lora=str(path),
+                          baselines=list(map(str, paths)), auto=spec), options)

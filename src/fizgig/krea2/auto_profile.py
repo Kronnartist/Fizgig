@@ -349,6 +349,18 @@ class LiveReport:
     def preview(self, kind, label, jpeg):
         self.previews = self.previews[-5:] + [("Trigger" if kind == "trigger" else "No trigger", label, jpeg)]
 
+    def pair(self, original, current, prompt, label, row):
+        similarity = row["similarity"]
+        subject = f"{similarity:.3f}" if similarity is not None else "unscored"
+        detail = "Without trigger" if row["plain"] else "With trigger"
+        margin = f" &middot; Margin {row['margin']:+.3f}" if row["margin"] is not None else ""
+        self.detail = (f"{detail} &middot; Seed {row['seed']} &middot; {html.escape(prompt)}"
+                       f"<br>Prompt {row['prompt']:.3f}{margin} &middot; Reference {subject}")
+        self.previews = []
+        if original and original != current:
+            self.previews.append(("Original", "Same prompt and seed", original))
+        self.previews.append(("Current", label, current))
+
     def update(self, text, done=0, total=0, *, stopped=False):
         refresh = '' if stopped else '<meta http-equiv="refresh" content="4">'
         value = f'value="{done}" max="{total}"' if total else ''
@@ -366,7 +378,7 @@ footer{{color:#9eafc4;margin:18px 0}}</style>
 <h1>{self.title}</h1>{self.detail}<h2>{html.escape(text)}</h2>
 {'' if stopped else f'<progress {value}></progress>'}
 <footer>{'Stopped.' if stopped else 'Updates every 4 seconds. The final report will appear here.'}
- Previews include intentionally disabled blocks and tests without the trigger.</footer>
+ Trials can intentionally weaken blocks or omit the trigger.</footer>
 <section>{cards}</section>"""
         tmp = self.path.with_suffix(".tmp")
         try:
