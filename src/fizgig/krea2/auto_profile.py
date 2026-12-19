@@ -109,16 +109,13 @@ def _render_pair(engine, state, trigger, plain, seed, size, score, tick, thumbs=
     return values
 
 
-def optimize(engine, job, progress, preview=None):
-    """Run in the existing Profiler worker, sharing its loaded pipeline and cancellation."""
+def _scoring(engine, job):
     import numpy as np
     from PIL import Image
     from fizgig.face_utils import FaceEmbedder
-    from fizgig.families.block_profile import renders_needed
-    from fizgig.families.workbench import PRIMARY
 
     spec, size = job["auto"], job["size"]
-    scale, controls, trigger = spec["strength"], spec["controls"], spec["trigger"]
+    scale = spec["strength"]
     face = FaceEmbedder("adaface")
 
     def vector(image):
@@ -148,11 +145,21 @@ def optimize(engine, job, progress, preview=None):
             state.blocks[block].primary_strength = weight
         return state
 
+    return face, refs, vector, score, state_for
+
+
+def optimize(engine, job, progress, preview=None):
+    """Run in the existing Profiler worker, sharing its loaded pipeline and cancellation."""
+    from fizgig.families.block_profile import renders_needed
+    spec, size = job["auto"], job["size"]
+    scale, controls, trigger = spec["strength"], spec["controls"], spec["trigger"]
+    face, refs, vector, score, state_for = _scoring(engine, job)
     # One text encoder load. No cross-image activation reuse during measurements.
     engine.encode([s for c in controls for s in (f"{trigger}, {c}", c)], size=(size, size))
     engine.turbo_preview = False
     engine.int8_attention = False
     total = renders_needed(engine, 1, True) + 10 + 2 * len(TEST_SEEDS) * (len(controls) - 1) * (1 + MAX_FINALISTS)
+    budget = total
     done = 0
     stage = "Measuring block groups"
 
@@ -166,7 +173,6 @@ def optimize(engine, job, progress, preview=None):
                        strength=scale, on_progress=tick, on_preview=preview)
     abl["embedder"] = face.label
     original = [abl["score"][k]["full"] for k in ("trigger", "class")]
-    pairs = [(prompt, seed) for prompt in controls[1:] for seed in TEST_SEEDS]
     trials, thumbs = [], {}
     result = dict(**spec, size=size, screen=original, seeds=list(TEST_SEEDS), trials=trials,
                   thumbs=thumbs, exports=[], renders=done, model=Path(job["plan"]["dit_path"]).name)
@@ -179,8 +185,26 @@ def optimize(engine, job, progress, preview=None):
         stage = f"Testing mix {i} of {len(options)}"
         values = _render_pair(engine, state_for(weights), trigger, controls[0], SEARCH_SEED, size, score, tick, preview=preview)
         trials.append(dict(id=i, blocks=weights, screen=values))
-    chosen = finalists(trials, original)
-    total = done + 2 * len(pairs) * (1 + len(chosen))
+    result["renders"] = done
+    _validate(engine, job, result, progress, preview, state_for, score, budget)
+    return abl, result
+
+
+def _validate(engine, job, result, progress, preview, state_for, score, budget):
+    """Fix the baseline before opening a candidate. Only unscorable originals get a replacement."""
+    from fizgig.families.workbench import PRIMARY
+    size, scale, trigger = job["size"], result["strength"], result["trigger"]
+    pairs = [(p, seed) for p in result["controls"][1:] for seed in result["seeds"]]
+    chosen = finalists(result["trials"], result["screen"])
+    done, thumbs = result["renders"], result["thumbs"]
+    cost = 2 * len(pairs)
+    total = min(budget, done + cost * (len(chosen) + int("original" not in result)))
+
+    def tick():
+        nonlocal done
+        done += 1
+        result["renders"] = done
+        progress(done, total, stage)
 
     def measure(label):
         thumbs[label] = []
@@ -189,17 +213,40 @@ def optimize(engine, job, progress, preview=None):
                 for text, seed in pairs]
 
     stage = "Validating original"
-    baseline = result["original"] = measure("Original")
-    result["renders"] = done
+    if "original" not in result:
+        result["original"] = measure("Original")
+    baseline = result["original"]
+    for i, values in enumerate(baseline):
+        if all(_valid(x) for x in values) or not chosen:
+            continue
+        prompt, old_seed = pairs[i]
+        # A fixed schedule, before comparing mixes. Never replace a scored pair.
+        for seed in (3456 + i, 7890 + i):
+            if done + 2 + cost > budget:
+                break
+            stage = "Retrying missing original face"
+            chosen = chosen[:(budget - done - 2) // cost]
+            total = done + 2 + len(chosen) * cost
+            result.setdefault("retries", []).append(dict(pair=i, previous=old_seed, replacement=seed))
+            images = []
+            baseline[i] = _render_pair(engine, state_for({}), trigger, prompt, seed, size, score, tick, images, preview)
+            thumbs["Original"][2*i:2*i+2] = images
+            pairs[i] = (prompt, seed)
+            old_seed = seed
+            if all(_valid(x) for x in baseline[i]):
+                break
+    result["pair_seeds"] = [seed for _, seed in pairs]
     if not all(_valid(x) for pair in baseline for x in pair):
         result["reason"] = "Original validation incomplete. No exports."
-        return abl, result
+        return
+    chosen = chosen[:(budget - done) // cost]
+    total = done + len(chosen) * cost
 
     source = Path(job["lora"])
     destination = source.parent / "AutoProfiler"
     if not chosen:
         result["reason"] = "No promising block changes. Keep the original."
-        return abl, result
+        return
     destination.mkdir(exist_ok=True)
     # Test the actual baked files, including rounding, with neutral sliders. Only publish winners.
     with tempfile.TemporaryDirectory(prefix=".checking-", dir=job.get("scratch") or destination) as scratch:
@@ -233,8 +280,6 @@ def optimize(engine, job, progress, preview=None):
                 result["exports"].append(dict(path=str(target), roles=roles, mix=i))
         else:
             result["reason"] = "No mix passed the validation checks. Keep the original."
-    result["renders"] = done
-    return abl, result
 
 
 def report_html(data):
@@ -252,6 +297,9 @@ def report_html(data):
     parts.append('<p>Higher face gain and lower bleed change are better. Each change compares the same '
                  'prompt and seed against the original LoRA. Bleed measures resemblance without the trigger. '
                  'A dash means a face could not be scored. Check the images before choosing a file.</p>')
+    if data.get("retries"):
+        parts.append("<p>A missing face in the original required a replacement seed before testing mixes. "
+                     "All mixes use the same final seeds. See the comparisons below.</p>")
     if data["trials"]:
         parts.append('<table><tr><th>Mix</th><th>Block multipliers</th><th>Face gain</th>'
                      '<th>Weakest view gain</th><th>Bleed change</th><th>Result</th></tr>')
@@ -272,6 +320,8 @@ def report_html(data):
             parts.append(f'<h4>{esc(prompt)}</h4>')
             for j, seed in enumerate(data["seeds"]):
                 index = i * len(data["seeds"]) + j
+                if data.get("pair_seeds"):
+                    seed = data["pair_seeds"][index]
                 parts.append(f'<details{" open" if j == 0 else ""}><summary>Seed {seed}</summary>'
                              '<div style="display:flex;gap:12px;overflow:auto">')
                 for label, images in data["thumbs"].items():

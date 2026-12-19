@@ -227,3 +227,35 @@ def test_live_progress(monkeypatch):
     tools._line("profile", '@@P {"done": 2, "total": 82, "text": "Testing"}')
     state = tools.status("profile")
     assert state["output"] == "x.html" and state["progress"] == [2, 82]
+
+
+
+@pytest.mark.parametrize("fail_all", [False, True])
+def test_only_missing_original_gets_fixed_retry(run, monkeypatch, fail_all):
+    from fizgig import face_utils
+    monkeypatch.setattr(face_utils, "FaceEmbedder", lambda name: Faces())
+    job = dict(select.prepare(run), plan={"dit_path": "test.safetensors"})
+    engine = Engine(job["lora"], False)
+    original_render = auto._render_pair
+    seen = []
+
+    def pair(eng, state, trigger, text, seed, *args, **kwargs):
+        scored = original_render(eng, state, trigger, text, seed, *args, **kwargs)
+        seen.append((text, seed))
+        if text == job["auto"]["controls"][2] and (seed == 9012 or (fail_all and seed != 5678)):
+            return [None, None]
+        return scored
+
+    monkeypatch.setattr(auto, "_render_pair", pair)
+    _, result = auto.optimize(engine, job, lambda d, n, t: None)
+    assert result["renders"] <= 12 + 10 + 32
+    assert result["retries"][0] == dict(pair=3, previous=9012, replacement=3459)
+    assert result["pair_seeds"][:3] == [5678, 9012, 5678]
+    if fail_all:
+        assert not engine.swaps and not result["exports"]
+        assert len(result["retries"]) == 2
+    else:
+        assert len(engine.swaps) == 3
+        assert sum(seed == 3459 for _, seed in seen) == 3
+        assert sum(seed == 9012 and text == job["auto"]["controls"][2] for text, seed in seen) == 1
+        assert "Seed 3459" in auto.report_html(result)

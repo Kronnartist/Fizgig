@@ -103,7 +103,10 @@ can differ from the training preview model. Compare scores within the same repor
   identity bleed. The search screens up to five combinations of block multipliers.
 - Up to three candidates are saved temporarily, reloaded with neutral sliders and compared to the
   original on a waist-up and a candid prompt, each with seeds 5678 and 9012. This takes up to 82
-  renders for nine groups. Incomplete face measurements disqualify a candidate.
+  renders for nine groups. If an original pair lacks a single scorable face, the profiler tries
+  up to two fixed backup seeds before opening any candidate. It tests fewer finalists when needed to
+  stay within budget. All mixes use the same final pairs. An incomplete original stops exports and
+  incomplete measurements on a candidate disqualify it.
 - Both mean and worst-view likeness must hold, and average bleed must stay level or fall. A drop in
   likeness or increase in bleed over 0.02 on any paired test fails. A passing candidate needs at
   least 0.005 mean likeness gain or 0.01 mean bleed reduction. These are practical heuristics.
