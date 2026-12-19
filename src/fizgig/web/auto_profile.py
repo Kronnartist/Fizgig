@@ -160,6 +160,16 @@ def sources(records):
 
 # First two scenes guide the search. The rest stay unseen until the final comparison.
 # A second description tests the requested attribute against a plausible alternative.
+# Six paired portrait prompts. Explicit clothing and camera framing help keep faces visible.
+PORTRAITS = [
+    "headshot of one {subject} in a red sweater by a brick wall | headshot of one {subject} in a gray sweater by a brick wall",
+    "portrait of one {subject} wearing a blue coat indoors | portrait of one {subject} wearing a red coat indoors",
+    "a smiling {subject} wearing a yellow coat in a snowy forest | a smiling {subject} wearing a black coat in a snowy forest",
+    "a three-quarter portrait of one {subject} in a cotton shirt on a beach at sunset | a three-quarter portrait of one {subject} in a cotton shirt on a beach at noon",
+    "a portrait of one {subject} in a green jacket playing an acoustic guitar | a portrait of one {subject} in a green jacket playing a violin",
+    "a side profile headshot of one {subject} wearing a brown shirt in an empty cafe | a front-facing headshot of one {subject} wearing a brown shirt in an empty cafe",
+]
+
 SUITES = {
     "person": [
         "a photo of a {subject} holding a red umbrella in the rain | a photo of a {subject} holding a blue umbrella in the rain",
@@ -278,6 +288,9 @@ def configure(job, options):
     subject = str(options.get("subject") or "").strip() or spec.get("subject", "person")
     if not subject or len(subject) > 80 or any(ch in subject for ch in "\r\n|{}"):
         raise ValueError("Enter a short, plain subject description.")
+    if options.get("benchmark") is True:
+        from fizgig.krea2.benchmark import configure as setup_benchmark
+        return setup_benchmark(job, options, subject)
     text = options.get("prompts") or "\n".join(SUITES[kind])
     if not isinstance(text, str) or len(text) > 8000:
         raise ValueError("Enter up to 8,000 characters of test prompts.")
@@ -313,6 +326,8 @@ def configure(job, options):
         if kind != "person" or not job.get("checkpoints"):
             raise ValueError("V4 requires a single-person Krea 2 Lab run with multiple saved epochs.")
         spec.update(version=4, resume=options.get("resume", True) is True, vision=options.get("vision", True) is True)
+        if options.get("enhanced") is True:
+            spec.update(enhanced=True, vision=True)
         setup(spec)
     elif options.get("version") == 3:
         spec.update(version=3, resume=options.get("resume", True) is True, vision=options.get("vision", True) is True)
@@ -350,6 +365,7 @@ def standalone(options, size):
 
 def recent(folder):
     """Read a bounded list of completed local sidecars, including profile collections one level down."""
+    benchmarks = {}
     root = Path(folder).resolve()
     result = []
     try:
@@ -370,6 +386,20 @@ def recent(folder):
             result.append(dict(path=str(page), name=data["lora_name"], created=data["created"],
                                version=auto.get("version", 1), renders=auto["renders"],
                                changed=bool(auto["exports"]), use_at=auto.get("use_at", auto["strength"])))
+            if auto.get("benchmark") and auto.get("overall"):
+                from fizgig.krea2.benchmark import comparison
+                group = auto["cohort"]
+                if isinstance(group, str) and isinstance(auto["overall"], dict):
+                    result[-1].update(benchmark=True, overall=auto["overall"], cohort=group,
+                                      enhanced=False, vision=auto["vision"])
+                    if group in benchmarks:
+                        later, entry = benchmarks[group]
+                        change = comparison(auto, later)
+                        if change:
+                            entry.update(change=change, versus=data["lora_name"], previous_at=auto["strength"])
+                    benchmarks[group] = auto, result[-1]
+            elif auto.get("enhanced"):
+                result[-1]["enhanced"] = True
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
         if len(result) >= 8:
@@ -396,8 +426,12 @@ def interrupted(folder):
                 continue
             setup = record["setup"]
             item = {k: setup[k] for k in keys}
+            if setup.get("benchmark"):
+                item["benchmark"] = True
+                item["benchmark_strength"] = setup.get("benchmark_strength")
             if setup.get("version") == 4:
                 item["version"] = 4
+                item["enhanced"] = setup.get("enhanced") is True
             if item["size"] not in (768, 1024) or item["kind"] not in SUITES or item["depth"] not in (
                     "quick", "deep", "ultimate"):
                 continue

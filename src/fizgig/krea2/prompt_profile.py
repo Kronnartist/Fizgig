@@ -31,7 +31,8 @@ class Scorer:
             from fizgig.face_utils import FaceEmbedder
             self.face = FaceEmbedder("adaface")
         self.text = {}
-        for i, scene in enumerate(job["auto"]["scenes"] + job["auto"].get("screen_scenes", []), 1):
+        spec = job["auto"]
+        for i, scene in enumerate(spec["scenes"] + spec.get("screen_scenes", []) + spec.get("probe_scenes", []), 1):
             for text in (scene["prompt"], scene["contrast"]):
                 if text and text not in self.text:
                     # The CLIP tokenizer otherwise silently truncates the requested details.
@@ -295,7 +296,9 @@ def _search(engine, job, stats, progress, live, scorer, judge, data, runtime, co
     engine.turbo_preview = False
     engine.int8_attention = False
     stop = spec.get("audit_start", len(scenes))
-    runtime.prepare([text for scene in scenes + spec.get("screen_scenes", []) for text in
+    extra = spec.get("probe_scenes", [])
+    retries = 2 if extra else 1
+    runtime.prepare([text for scene in scenes + spec.get("screen_scenes", []) + extra for text in
                      (f"{trigger}, {scene['prompt']}", scene["prompt"])], size)
     grid = strength_grid(scale)
     screening = [(i, seed) for i in (0, 1) for seed in search]
@@ -308,6 +311,8 @@ def _search(engine, job, stats, progress, live, scorer, judge, data, runtime, co
     if copies:
         from . import studio_check
         total += len(spec["screen_scenes"]) * 2 * len(studio_check.SEEDS) * (1 + len(job["checkpoints"]))
+    if extra:
+        total += len(extra)*3 + (2*limit+4)*2 + 2*len(validation) + audit_cost
     data.update(size=size, model=Path(job["plan"]["dit_path"]).name, renders=0, exports=[],
                 probes=probes, trials=trials, thumbs=thumbs, references=scorer.views, use_at=scale)
     originals = {}
@@ -329,7 +334,7 @@ def _search(engine, job, stats, progress, live, scorer, judge, data, runtime, co
     def render_group(s, tasks, label, save=None, baseline=False, baked=None, pool=None):
         """One frame of lookahead. The scorer runs on the CPU while the next image renders."""
         nonlocal total
-        if label == "LoRA off retry":
+        if label == "LoRA off retry" or (label.startswith("Studio E") and label.endswith(" retry")):
             total += len(tasks)
         journal = runtime.journal
         pool = scenes if pool is None else pool
@@ -378,6 +383,13 @@ def _search(engine, job, stats, progress, live, scorer, judge, data, runtime, co
         chosen_run = next(r for r in data["studio"] if r["epoch"] == pick["epoch"])
         if chosen_run["reasons"]:
             data["reason"] = "Cannot verify the Studio comparison. " + " / ".join(chosen_run["reasons"]) + ". No export."
+            if data.get("missing_controls"):
+                counts = ", ".join(f'{x["label"]} {x["missing"]}/{x["total"]}' for x in data["missing_controls"])
+                data["reason"] += (f" Missing or ambiguous faces · {counts}. "
+                                   "Review the pictures and try a more specific prompt subject.")
+            if data.get("base_face_losses"):
+                data["reason"] += (f' With the LoRA off, adding the trigger lost a scorable face '
+                                   f'in {data["base_face_losses"]} matched views.')
             return data
         if pick["path"] != job["lora"]:
             from fizgig.families.block_profile import weight_stats
@@ -403,6 +415,35 @@ def _search(engine, job, stats, progress, live, scorer, judge, data, runtime, co
                                  baseline=baseline)
         return summary(rows)
 
+    def audit_control():
+        """Only check measurability. Nothing from these images is passed to search or finalist selection."""
+        nonlocal total
+        seeds = (33563, 62171) if spec["depth"] == "ultimate" else (33563,)
+        checks = [(i, seed) for i in range(stop, len(scenes), 2) for seed in seeds]
+        original_rows, images = [], []
+        for i, seed in checks:
+            for attempt in range(1+retries):
+                saved = []
+                tasks = [(j, seed, plain) for j in (i, i + 1) for plain in (False, True)]
+                rows = render_group(state(scale, {}), tasks, "Independent check | Original", saved, True)
+                if all(r["valid"] for r in rows):
+                    break
+                if attempt < retries:
+                    data.setdefault("retries", []).append(dict(scene=i, seed=seed))
+                    seed += 100000
+                    total += 4
+            original_rows.extend(rows)
+            images.extend(saved)
+        thumbs["Audit Original"] = images
+        result = dict(id=0, label="Original", rows=original_rows, scale=scale, metrics=summary(original_rows))
+        if not result["metrics"]:
+            row = next(r for r in original_rows if not r["valid"])
+            scene = scenes[row["scene"]]
+            detail = "without" if row["plain"] else "with"
+            data["reason"] = (f'Unscorable independent test after retry. Keep the original. '
+                              f'{scene["prompt"]} · {detail} trigger · seed {row["seed"]}.')
+        return result
+
     def final_checks(chosen, candidates, source, dest, passing):
         from fizgig.krea2 import profile_final as final
 
@@ -417,33 +458,18 @@ def _search(engine, job, stats, progress, live, scorer, judge, data, runtime, co
                 data["diagnostic_trial"] = attempt["id"]
                 selected = [attempt]
         selected_ids = {t["id"] for t in selected} | {t["control"] for t in selected if t.get("control")}
-        ordered = sorted((t for t in chosen if t["id"] in selected_ids), key=lambda t: bool(t["blocks"]))
+        ordered = sorted((t for t in chosen if t["id"] in selected_ids), key=lambda t: t["id"] in candidates)
         runs = []
         data["audit"] = dict(roles=roles, runs=runs)
         pictures = {}
         audit = dict(runs=runs, pictures=pictures)
-        seeds = (33563, 62171) if spec["depth"] == "ultimate" else (33563,)
-        checks = [(i, seed) for i in range(stop, len(scenes), 2) for seed in seeds]
-        total = data["renders"] + len(checks) * 4 * (1 + len(ordered) + int(bool(incumbent)))
-        original_rows, images = [], []
-        for i, seed in checks:
-            for attempt in range(2):
-                saved = []
-                tasks = [(j, seed, plain) for j in (i, i + 1) for plain in (False, True)]
-                rows = render_group(state(scale, {}), tasks, "Independent check | Original", saved, True)
-                if all(r["valid"] for r in rows):
-                    break
-                if not attempt:
-                    data.setdefault("retries", []).append(dict(scene=i, seed=seed))
-                    seed += 100000
-                    total += 4
-            original_rows.extend(rows)
-            images.extend(saved)
-        pictures["Original"] = thumbs["Audit Original"] = images
-        runs.append(dict(id=0, label="Original", rows=original_rows, scale=scale, metrics=summary(original_rows)))
-        if not runs[0]["metrics"]:
-            data["reason"] = "Unscorable independent test after retry. Keep the original."
+        total = data["renders"] + audit_cost * (int(held_out is None) + len(ordered) + int(bool(incumbent)))
+        control = held_out if held_out is not None else audit_control()
+        runs.append(control)
+        pictures["Original"] = thumbs["Audit Original"]
+        if not control["metrics"]:
             return
+        original_rows = control["rows"]
         tasks = [(r["scene"], r["seed"], r["plain"]) for r in original_rows]
         if incumbent:
             label = f"Lab E{incumbent['epoch']}"
@@ -458,15 +484,15 @@ def _search(engine, job, stats, progress, live, scorer, judge, data, runtime, co
         try:
             for t in ordered:
                 label = f"Trial {t['id']}"
-                if t["blocks"]:
+                if t["id"] in candidates:
                     swap(t, candidates)
                 pictures[label] = thumbs["Audit " + label] = []
                 rows = render_group(state(t["scale"], {}), tasks, "Independent check | " + label,
-                                    pictures[label], baked=t["blocks"])
+                                    pictures[label], baked=t.get("blend") or t["blocks"])
                 runs.append(dict(id=t["id"], label=label, rows=rows, control=t.get("control"), scale=t["scale"],
                                  metrics=summary(rows)))
         finally:
-            if any(t["blocks"] for t in ordered) and not engine.swap_primary_weights(str(source)):
+            if any(t["id"] in candidates for t in ordered) and not engine.swap_primary_weights(str(source)):
                 raise ValueError("Could not restore the original LoRA after independent tests.")
 
         def notice(message):
@@ -509,14 +535,14 @@ def _search(engine, job, stats, progress, live, scorer, judge, data, runtime, co
             if "reverse_of" in scenes[i]:
                 continue
             group = [i, reverse[i]] if i in reverse else [i]
-            for attempt in range(2):
+            for attempt in range(1+retries):
                 s = state(scale, {})
                 images = []
                 tasks = [(j, seed, plain) for j in group for plain in (False, True)]
                 rows = render_group(s, tasks, "Checking original", images, True)
                 if all(row["valid"] for row in rows):
                     break
-                if attempt == 0:
+                if attempt < retries:
                     data.setdefault("retries", []).append(dict(scene=i, seed=seed))
                     seed += 100000
                     total += len(rows)
@@ -540,6 +566,11 @@ def _search(engine, job, stats, progress, live, scorer, judge, data, runtime, co
         return False
 
     if runtime.active and not read_controls():
+        return data
+
+    held_out = audit_control() if extra else None
+    if held_out is not None and not held_out["metrics"]:
+        data["audit"] = dict(roles={}, runs=[held_out])
         return data
 
     for name, blocks in groups:
@@ -568,6 +599,25 @@ def _search(engine, job, stats, progress, live, scorer, judge, data, runtime, co
     if runtime.active:
         neutral = {t["scale"]: t for t in trials if t["metrics"] and not t["blocks"]}
         chosen = profile_search.finalists(trials, base, scale, limit)
+        if extra:
+            from . import profile_enhanced as enhanced
+            tasks = [(i, 48673, False) for i in range(len(extra))]
+            original_probe = render_group(state(scale, {}), tasks, "Edit probes | Original",
+                                          baseline=True, pool=extra)
+            data["effects"] = []
+            for probe in enhanced.plan(probes, base):
+                weights = normalize(dict.fromkeys(probe["ids"], .75), norms)
+                rows = render_group(state(scale, weights), tasks, "Edit probes | " + probe["label"], pool=extra)
+                data["effects"].append(dict(label=probe["label"], rows=enhanced.effects(extra, original_probe, rows)))
+
+            def repeat(use, weights, label):
+                return summary(render_group(state(use, weights), [(0, 9241, False), (1, 9241, False)],
+                                            "Second seed | " + label, baseline=label == "Original"))
+
+            pool = profile_search.finalists(trials, base, scale, limit + 2)
+            picks, data["search_note"] = enhanced.rescreen(pool, base, scale, limit, repeat)
+            if picks is not None:
+                chosen = picks
     else:
         ranked = sorted((t for t in trials if t["metrics"]),
                         key=lambda t: _screen_value(t["metrics"], base), reverse=True)
@@ -587,7 +637,7 @@ def _search(engine, job, stats, progress, live, scorer, judge, data, runtime, co
         return data
     total = data["renders"] + (2 * len(validation) + audit_cost) * (1 + len(chosen))
     if runtime.active:
-        total -= len(original)
+        total -= len(original) + (audit_cost if held_out is not None else 0)
     elif not read_controls():
         return data
 
@@ -604,16 +654,34 @@ def _search(engine, job, stats, progress, live, scorer, judge, data, runtime, co
                         or saved["use_at"] != t["scale"]):
                     raise ValueError("Unexpected block settings in the export. No files published.")
                 candidates[t["id"]] = pending
+        if extra:
+            companion = enhanced.companion(job, data)
+            data["blend_note"] = "No other complete, copy-free epoch available for blending."
+            if companion:
+                pending = Path(scratch) / "blend.pending"
+                try:
+                    rank = enhanced.blend(source, Path(companion["path"]), pending)
+                except (ValueError, OSError) as exc:
+                    data["blend_note"] = "Blend skipped. " + str(exc)[:200]
+                else:
+                    t = dict(id=len(trials)+1, blocks={}, scale=scale, metrics=None,
+                             blend=[data["studio_epoch"], companion["epoch"]])
+                    trials.append(t)
+                    chosen.append(t)
+                    candidates[t["id"]] = pending
+                    total += len(original) + audit_cost
+                    data["blend_note"] = (f'50/50 effective updates from E{t["blend"][0]} and E{t["blend"][1]} '
+                                          f'· rank {rank} · Trial {t["id"]}. Subject to all export checks.')
         try:
             # Finish all unmodified comparisons on the original before swapping any weights.
-            for t in sorted(chosen, key=lambda t: bool(t["blocks"])):
+            for t in sorted(chosen, key=lambda t: t["id"] in candidates):
                 title = f"Trial {t['id']}"
-                if t["blocks"]:
+                if t["id"] in candidates:
                     swap(t, candidates)
                 thumbs[title] = []
                 s = state(t["scale"], {})
                 tasks = [(r["scene"], r["seed"], r["plain"]) for r in original]
-                rows = render_group(s, tasks, f"Checking {title}", thumbs[title], baked=t["blocks"])
+                rows = render_group(s, tasks, f"Checking {title}", thumbs[title], baked=t.get("blend") or t["blocks"])
                 t.update(rows=rows, tested=summary(rows), validation=compare(original, rows, scenes[:stop]))
                 if t["blocks"] and t["scale"] != scale:
                     control = neutral[t["scale"]]
@@ -660,7 +728,8 @@ def report_html(data):
     winner = data.get("winner")
     decision = f"Trial {winner}" if winner else "Keep the original"
     views = ", ".join(f"{count} {name}" for name, count in data["references"].items())
-    parts = [f'<section class="card"><h2>Auto Profiler V{data["version"]} &middot; Prompt adherence</h2>',
+    version = "4.1" if data.get("enhanced") else data["version"]
+    parts = [f'<section class="card"><h2>Auto Profiler V{version} &middot; Prompt adherence</h2>',
              f'<p>{escape(data["source"])} &middot; {escape(data["model"])} &middot; {data["size"]} px '
              f'&middot; {data["renders"]} renders &middot; {escape(data["depth"])}</p>',
              f'<h3>{decision} &middot; Load at {data["use_at"]:.3f}</h3>',
@@ -670,6 +739,9 @@ def report_html(data):
     if data["version"] == 4:
         from .studio_check import report
         parts.append(report(data))
+        if data.get("enhanced"):
+            from .profile_enhanced import report as effects_report
+            parts.append(effects_report(data))
     if data["version"] in (3, 4):
         from fizgig.krea2 import profile_final
         parts.append(profile_final.report_html(data))
@@ -691,7 +763,7 @@ def report_html(data):
         tested = [t for t in data["trials"] if "validation" in t]
         for t in tested:
             why = " / ".join(t["validation"]["reasons"]) or ("Selected" if winner == t["id"] else "Passed")
-            typ = "Blocks" if t["blocks"] else "Strength only"
+            typ = "Blend" if t.get("blend") else "Blocks" if t["blocks"] else "Strength only"
             parts.append(f'<tr><td>{t["id"]} &middot; {typ}</td><td>{t["scale"]:.3f}</td>'
                          f'{cells(t["tested"])}<td>{escape(why)}</td></tr>')
         parts.append("</table></div>")
@@ -768,6 +840,8 @@ def report_html(data):
             parts.append("</table></div>")
         for t in data["trials"]:
             settings = ", ".join(f"{escape(b)} {w:.4f}" for b, w in t["blocks"].items()) or "Original sliders"
+            if t.get("blend"):
+                settings = "Equal checkpoint blend"
             m = t["metrics"] or {}
             plain = f' &middot; No trigger {number(m.get("bleed"))}' if data["screen"].get("bleed") is not None else ""
             parts.append(f'<details><summary>Trial {t["id"]} &middot; {t["scale"]:.3f} &middot; '

@@ -43,7 +43,7 @@ def audit_vision(engine, job, audit, progress, judge=None):
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
-        judge = VisionJudge(job["plan"]["text_encoder_path"])
+        judge = VisionJudge(job["plan"]["text_encoder_path"], reuse=bool(job["auto"].get("enhanced")))
     total = sum(len(t["rows"]) // 2 for t in audit["runs"])
     done = 0
     for run in audit["runs"]:
@@ -105,8 +105,8 @@ def publish(data, approved, chosen, candidates, source, dest):
     folder = None
     for number, names in approved.items():
         t = by_id[number]
-        rec = dict(mix=number, roles=names, use_at=t["scale"], path=str(source), modified=bool(t["blocks"]))
-        if t["blocks"]:
+        rec = dict(mix=number, roles=names, use_at=t["scale"], path=str(source), modified=bool(t["blocks"] or t.get("blend")))
+        if rec["modified"]:
             if folder is None:
                 folder = Path(tempfile.mkdtemp(prefix=source.stem[:72] + "-", dir=dest))
             tag = names[0].replace(" ", "_")
@@ -133,6 +133,9 @@ def report_html(data):
                  f'{perf["resident_prompts"]} / {perf.get("prompts", "—")} prompts cached on GPU '
                  f'({perf.get("cache_mib", 0)} MiB) &middot; '
                  f'{perf.get("seconds", 0):.1f} s elapsed</p>')
+    if perf.get("released"):
+        parts.append(f'<p>VRAM headroom fell below 5 GiB. Released {perf["released"]} cached prompts. '
+                     'The sampling settings stayed unchanged.</p>')
     if perf.get("median_render_ms"):
         parts.append(f'<p>Median render {perf["median_render_ms"]:.0f} ms &middot; '
                      f'Median scoring {perf["median_score_ms"]:.0f} ms. '

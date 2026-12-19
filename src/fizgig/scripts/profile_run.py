@@ -132,7 +132,10 @@ def main(job_path):
                 out("P", text="Checking references and preparing the prompt pairs...")
                 live.update("Preparing reference comparisons and encoding prompts")
                 with torch.no_grad():
-                    if v2:
+                    if job["auto"].get("benchmark"):
+                        from fizgig.krea2.benchmark import run as run_benchmark
+                        auto = run_benchmark(eng, job, auto_progress, live, scorer)
+                    elif v2:
                         auto = prompt_profile.optimize(eng, job, stats, auto_progress, live, scorer)
                         if job.get("checkpoints"):
                             lora = job["lora"]
@@ -217,7 +220,7 @@ def main(job_path):
             lines.append(f"  {l}: {', '.join(parts)}. {vd[w][1]}.")
     out("DONE", report=html, sidecar=sidecar, lines=lines,
         auto={k: auto.get(k) for k in ("epoch", "strength", "renders", "exports", "reason",
-                                     "use_at", "source", "winner", "version", "recommendations", "telemetry")} if auto else None)
+                                     "use_at", "source", "winner", "version", "recommendations", "telemetry", "benchmark", "overall")} if auto else None)
 
 
 if __name__ == "__main__":

@@ -117,7 +117,7 @@ class Scanner(Clip):
             flags.append("Possible smoothing or filter")
         tags = [framing, angle, _GROUPS["expression"][scores["expression"].argmax()] if box else "unknown",
                 _GROUPS["pose"][scores["pose"].argmax()] if framing != "close" else "portrait"]
-        return dict(flags=flags, tags=tags, detail=detail, face=face, count=len(faces),
+        return dict(flags=flags, tags=tags, detail=detail, face=face, count=len(faces), box=box,
                     image=features[0], clothes=features[3] if clothes else None, background=features[2],
                     tiny=np.asarray(photo.convert("L").resize((24, 24)), dtype=np.float32))
 
@@ -187,18 +187,32 @@ def review(folder):
         raise ValueError("A photo review is already running.")
     try:
         scanner = Scanner()
+        from fizgig.dataset.masks import folder_names, mask_for
+        from .smart_identity import face_mask
+        names = folder_names(folder)
         rows, errors = [], []
         for p in paths:
             try:
                 with Image.open(p) as im:
+                    generated = any(k in im.info for k in ("prompt", "workflow", "parameters"))
                     photo = ImageOps.exif_transpose(im).convert("RGB")
-                rows.append(dict(name=p.name, path=str(p), **scanner.describe(photo)))
+                info = scanner.describe(photo)
+                info["generation_hint"] = generated
+                if info["count"] == 1:
+                    warning = face_mask(mask_for(p, names), photo.size, info.pop("box", None))
+                    if warning:
+                        info["flags"].append(warning)
+                rows.append(dict(name=p.name, path=str(p), mp=photo.width*photo.height / 1e6, **info))
             except (OSError, ValueError, Image.DecompressionBombError) as e:
                 errors.append({"name": p.name, "error": str(e)[:150]})
         refs = rank(rows, dataset_pick(folder))
         from .dataset_review import balance
         advice = balance(rows)
-        keys = ("name", "path", "flags", "tags", "identity", "rank", "group_size", "weight_hint", "source")
+        for row in rows:
+            if row["generation_hint"]:
+                row["flags"].append("Generation metadata present · verify source")
+        keys = ("name", "path", "flags", "tags", "identity", "rank", "group_size", "weight_hint", "source",
+                "mp", "clothes_group", "background_group")
         return {"rows": [{k: r[k] for k in keys if k in r} for r in rows], "errors": errors, "references": refs, "advice": advice}
     except (ImportError, RuntimeError, OSError) as exc:
         raise ValueError(f"Could not run local photo review. Check the face and OpenCLIP models. {exc}") from exc

@@ -223,6 +223,11 @@ def reports(records):
                 from fizgig.krea2.intelligence import health
                 data["health"] = {mode: health(data["checks"], mode) for mode in ("turbo", "raw")}
             data["diagnostics"] = diagnostics(data["checks"]) or diagnostics(data["checks"], "raw")
+            from fizgig.krea2.coach import timeline, matched
+            h = data["health"].get("turbo") or data["health"].get("raw") or {}
+            if h.get("latest"):
+                data["advice"] = timeline(data["checks"], h["mode"])
+                data["matches"] = matched(rec["output_dir"], name, data["checks"], h)
             data["timing"] = performance(data)
             data["result"] = rec.get("result")
             result.append(data)

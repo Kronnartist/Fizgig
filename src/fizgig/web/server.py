@@ -847,6 +847,8 @@ def _auto_profile(run_id, size, options=None, *, overnight=False):
                 job["export_root"] = default_output_dir()
             elif job["auto"].get("version") in (3, 4):
                 job["auto_run_id"] = run_id
+                if job["auto"].get("benchmark"):
+                    job["training_folder"] = rec["image_folder"]
             desc = get_family("krea2")
             prefs = load_prefs()
             plan, settings, _, problems = studio.plan(desc, prefs, pref_path, fast=True, samples=_studio_samples(desc))
@@ -4125,8 +4127,8 @@ class Handler(BaseHTTPRequestHandler):
             from fizgig.web import auto_profile
             folder = pref_path(load_prefs(), "profiles_dir") or user_file("profiles")
             return self.json({"runs": auto_profile.sources(history.runs()), "suites": auto_profile.SUITES,
-                              "challenges": auto_profile.CHALLENGES,
-                              "recent": auto_profile.recent(folder), "version": 3, "compare_epochs": True,
+                              "challenges": auto_profile.CHALLENGES, "portraits": auto_profile.PORTRAITS,
+                              "recent": auto_profile.recent(folder), "version": 3, "compare_epochs": True, "benchmark": True, "enhanced": True,
                               "interrupted": auto_profile.interrupted(folder)})
         if path == "/api/profile/info":             # Profiler: the models that offer it
             from fizgig.web import tools
@@ -5044,7 +5046,7 @@ class Handler(BaseHTTPRequestHandler):
                 os.makedirs(new)
                 return self.json({"ok": True, "path": new})
             if path in ("/api/krea2/dataset", "/api/krea2/plan", "/api/krea2/queue", "/api/krea2/reports",
-                        "/api/krea2/review", "/api/krea2/subset"):
+                        "/api/krea2/review", "/api/krea2/subset", "/api/krea2/smart"):
                 from fizgig.web import krea2_lab
                 try:
                     if path == "/api/krea2/reports":
@@ -5052,6 +5054,9 @@ class Handler(BaseHTTPRequestHandler):
                     if b.get("family") != "krea2":
                         raise ValueError("Select Krea 2 on Training.")
                     folder = b.get("image_folder") or ""
+                    if path == "/api/krea2/smart":
+                        from fizgig.krea2.smart_identity import analyze
+                        return self.json(analyze(folder, b.get("values") or {}, folder_trigger(folder)))
                     if path == "/api/krea2/review":
                         from fizgig.krea2.curation import review
                         return self.json(review(folder))

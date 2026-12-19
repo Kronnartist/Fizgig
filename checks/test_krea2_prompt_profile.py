@@ -312,7 +312,7 @@ def test_v3_release_requires_fresh_scenes_and_vision(options, tmp_path, bad):
     assert not list(tmp_path.rglob("*.pending"))
 
 
-@pytest.mark.parametrize("condition", ["normal", "detail", "swap", "copy", "missing", "bad_swap", "failed_control"])
+@pytest.mark.parametrize("condition", ["normal", "detail", "swap", "copy", "missing", "bad_swap", "failed_control", "enhanced", "preflight"])
 def test_studio_screen_and_audit(options, tmp_path, monkeypatch, condition):
     from fizgig.families import block_profile
     job = v3_job(options, tmp_path)
@@ -322,7 +322,7 @@ def test_studio_screen_and_audit(options, tmp_path, monkeypatch, condition):
                auto_run_id="test", training_folder=str(tmp_path), checkpoints=[
                    dict(epoch=26, path=job["lora"], role="Current pick", strength=1.),
                    dict(epoch=19, path=str(other), role="Earlier", strength=1.)])
-    web.configure(job, dict(version=4, kind="person", two_way=True))
+    web.configure(job, dict(version=4, kind="person", two_way=True, enhanced=condition in ("enhanced", "preflight")))
     if condition == "copy":
         Image.new("RGB", (8, 8), "blue").save(tmp_path / "duplicate.png")
     engine = Engine(job["lora"])
@@ -343,6 +343,8 @@ def test_studio_screen_and_audit(options, tmp_path, monkeypatch, condition):
     monkeypatch.setattr(block_profile, "weight_stats", lambda desc, path: dict(stats))
     def score(image, scene):
         row = Score("blocks")(image, scene)
+        if condition == "preflight" and scene.get("category") == "Framing":
+            row.update(similarity=None)
         if image.info["scale"] == 0 and condition == "missing":
             row.update(similarity=None)
         if condition in ("swap", "failed_control") and engine.alt and scene in job["auto"]["screen_scenes"]:
@@ -392,12 +394,20 @@ def test_studio_screen_and_audit(options, tmp_path, monkeypatch, condition):
     else:
         assert all(engine.events[i]["seed"] == engine.events[i+24]["seed"] for i in range(48))
     assert data["studio_epoch"] == (19 if condition in ("swap", "failed_control") else 26)
-    if condition in ("copy", "missing"):
+    if condition == "preflight":
+        assert not data["probes"] and not data["trials"] and not data["exports"]
+        assert "Unscorable independent test" in data["reason"]
+    elif condition in ("copy", "missing"):
         assert "Cannot verify" in data["reason"]
         assert not data["exports"] and data["renders"] == 72
     else:
         assert judge.calls >= 24
-        assert bool(data["exports"]) == (condition in ("normal", "swap"))
+        assert bool(data["exports"]) == (condition in ("normal", "swap", "enhanced"))
+        if condition == "enhanced":
+            assert len(data["effects"]) == 2 and len(data["effects"][0]["rows"]) == 6
+            assert data["search_note"].startswith("Second seed")
+            assert "skipped" in data["blend_note"]
+            assert not {v["prompt"] for v in data["scenes"]} & {v["prompt"] for v in data["probe_scenes"]}
         if condition == "failed_control":
             assert data["epoch"] == 26 and any(r["id"] == -1 for r in data["audit"]["runs"])
         if condition == "detail":
@@ -406,6 +416,39 @@ def test_studio_screen_and_audit(options, tmp_path, monkeypatch, condition):
     assert "Studio checkpoint comparison" in Path(page).read_text("utf8")
     assert "base64" not in Path(sidecar).read_text("utf8")
     assert not list(tmp_path.rglob("*.pending"))
+
+
+def test_identity_benchmark_roundtrip(options, tmp_path):
+    from fizgig.families.block_profile import write_report
+    from fizgig.krea2 import benchmark
+    job = web.standalone(dict(options, benchmark=True, vision=True), 768)
+    model = tmp_path / "test.safetensors"
+    model.write_bytes(b"fixed")
+    job.update(plan={"dit_path":str(model)}, profiles_dir=str(tmp_path))
+    engine = Engine(job["lora"])
+    engine.encode = lambda texts, size: None
+    stats = dict(rank_for={.9: 2, .95: 2, .99: 2}, max_rank=2, modules=3, retained={2: 1.},
+                 blocks={k: dict(norm=1., retained={2: 1.}) for k in engine.primary_block_ids})
+    def halt(d, total, note):
+        if d == 6:
+            raise InterruptedError()
+    with pytest.raises(InterruptedError):
+        benchmark.run(engine, job, halt, None, Score("strength"), Judge())
+    assert web.interrupted(tmp_path)[0]["benchmark"]
+    judge = Judge()
+    data = benchmark.run(engine, job, lambda *args: None, None, Score("strength"), judge)
+    assert data["renders"] == 120 and judge.calls == 60
+    assert data["telemetry"]["cache_hits"] == 6
+    assert len(data["groups"]) == 15 and data["overall"]["faces"] == 30
+    assert data["overall"]["fit_delta"] > 0 and data["overall"]["leakage"] == 0
+    assert not data["exports"]
+    html, meta = write_report(get("krea2"), job["lora"], stats, None, str(tmp_path/"a_auto_mock.html"), {}, auto=data)
+    assert "Identity benchmark" in Path(html).read_text("utf8")
+    assert "base64" not in Path(meta).read_text("utf8")
+    assert web.recent(tmp_path)[0]["overall"]["confirmed"] == 30
+    assert not web.interrupted(tmp_path)
+    with pytest.raises(ValueError, match="Unmatched"):
+        benchmark.summarize(data["rows"][1:], data["scenes"])
 
 
 def test_resume_only_matching_job(options, tmp_path):

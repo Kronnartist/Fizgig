@@ -375,7 +375,8 @@ class Lab:
         self._pending = None
         primary = "turbo" if turbo else "raw"
         candidates = {primary: paths}
-        row = {"epoch": epoch, "recipe": recipe, "modes": {}}
+        row = {"epoch": epoch, "recipe": recipe, "modes": {},
+               "preview_files": [Path(p).name for p in paths if isinstance(p, (str, Path))]}
         self.report["checks"].append(row)
         self.stop = False
         if self.turbo_first and not turbo:

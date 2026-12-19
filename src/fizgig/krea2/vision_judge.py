@@ -1,11 +1,41 @@
 """An optional local second opinion on paired prompt details. Uses Krea 2's Qwen3-VL."""
 import math
+from contextlib import contextmanager
+
+
+@contextmanager
+def shared_features(model):
+    """Memoize one image only in the private, single-worker Qwen instance. No logit batching."""
+    import torch
+    original = model.get_image_features
+    cached = None
+
+    def encode(pixels, grid):
+        nonlocal cached
+        if cached is not None:
+            x, g, result = cached
+            if torch.equal(g, grid) and torch.equal(x, pixels):
+                return result
+        result = original(pixels, grid)
+        cached = (pixels, grid, result)
+        return result
+
+    had_override = "get_image_features" in vars(model)
+    model.get_image_features = encode
+    try:
+        yield
+    finally:
+        cached = None
+        if had_override:
+            model.get_image_features = original
+        else:
+            del model.get_image_features
 
 
 class VisionJudge:
     """Read the next-token logits directly. No sampling and no model downloads in this module."""
 
-    def __init__(self, path, device="cuda"):
+    def __init__(self, path, device="cuda", *, reuse=False):
         import torch
         from fizgig.krea2.utils import load_krea2_text_encoder
 
@@ -15,6 +45,10 @@ class VisionJudge:
         if any(len(ids) != 1 for ids in labels) or len({ids[0] for ids in labels}) != 3:
             raise ValueError("The vision tokenizer needs distinct one-token answers.")
         self.labels = [ids[0] for ids in labels]
+        self.reuse = bool(reuse and torch.device(device).type == "cuda" and
+                          "5090" in torch.cuda.get_device_name(device) and
+                          hasattr(getattr(self.encoder.qwen, "model", None), "get_image_features"))
+        self.reused = 0
 
     def _vote(self, image, a, b):
         import torch
@@ -34,6 +68,18 @@ class VisionJudge:
         return probs
 
     def check(self, image, scene):
+        if self.reuse:
+            try:
+                with shared_features(self.encoder.qwen.model):
+                    result = self._check(image, scene)
+                self.reused += 1
+                return result
+            except (TypeError, AttributeError):
+                # Incompatible Transformers version, use the standard serial path.
+                self.reuse = False
+        return self._check(image, scene)
+
+    def _check(self, image, scene):
         first = self._vote(image, scene["prompt"], scene["contrast"])
         second = self._vote(image, scene["contrast"], scene["prompt"])
         return verdict(first, second)

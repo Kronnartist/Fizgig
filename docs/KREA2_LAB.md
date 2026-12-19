@@ -2,6 +2,31 @@
 
 Use **Training → Krea 2 → Krea 2 Lab** in the app window or browser. For an existing checkout of this fork, run the normal updater to install the new OpenCLIP dependency. The scoring models run locally. Follow the model usage terms in [Face backends](FACE_BACKENDS.md) when choosing whether to enable identity scoring.
 
+## Smart Identity 5090 for a fresh dataset
+
+1. Choose a photo folder, a distinct trigger and a new output name on **Start**. Select **Krea 2 Smart Identity 5090 (analyse in Lab)** on Training. This preset is for a fresh, single-person Muon LoRA.
+2. Open **Krea 2 Lab → Analyse for Smart Identity**. Check the suggested reference photos, missing angles and repeated expressions, outfits, poses and backgrounds. Review captions that repeatedly specify facial traits. Metadata can suggest a source but cannot establish how an image was made. The mask check estimates coverage over the inner face. No files are edited or excluded.
+3. Expand the setting changes and use **Apply recommendations** if they fit. Use **Undo settings** before changing the form or folder. Analyse again after changing photos. The displayed eligible count describes the suggested selection. Training still uses the whole folder unless you choose a new subset.
+4. Review your fixed prompts, nonzero seeds, Turbo settings and three reference photos in Samples. Check the training plan before starting. Training health shows recent advice and pairs the protected pick with the latest view when a different checkpoint, matched recipe, seed and unambiguous files exist. Advice never changes learning rate or stops the run.
+
+The starting recipe uses rank 16 and 3e-5 with limited coverage, otherwise rank 32 and 5e-5. Both use constant learning rate, batch one and full targets. The median native resolution guides the target. The epoch estimate counts every image and caps at 30 passes. Repeats, cropping and buckets affect the actual step count. These are heuristics. Compare your own matched previews before increasing capacity. Calibration follows training on up to three saved Turbo candidates.
+
+## Test identity and prompt changes
+
+**Profiler → 30-scene benchmark** tests 15 pairs of prompts that change one detail. All four combinations of trigger and LoRA on or off use identical seeds. Quick, Deep and Ultimate render 120, 240 and 360 images respectively. The optional Lab test strength applies only to this measurement. A standalone LoRA uses the strength entered with the file. The benchmark never publishes a LoRA.
+
+Read face coverage first. Identity averages measured faces. Prompt fit uses OpenCLIP without the trigger in its scoring text. The local vision check compares prompted images with their alternatives in both answer orders. The report marks lost, gained and uncertain details. Trigger effect compares the active LoRA with and without its trigger. Leakage measures extra reference resemblance when the trigger is absent. If faces also disappear after adding the trigger with the LoRA off, inspect the base model’s interpretation of that word. No metric by itself establishes likeness or compliance with a complex prompt.
+
+Compare runs within the same comparison group. Changing prompts, trigger, seeds, references, model files, Studio settings, size or vision mode can change the group. The recent-results panel pairs identity only on jointly scorable faces and shows how many faces or details were lost. Inspect the pictures for the hardest scenes, especially after any loss of coverage.
+
+## Auto Profiler V4.1
+
+From a saved Lab run, enable **V4 · Compare saved epochs** and **V4.1 · Verify finalists and test a blend**. This optional mode requires the local vision check. It measures two block reductions on six kinds of edits in both directions. The effects are local to these images and are shown for diagnosis. A second search seed rechecks the shortlist and runners-up. Separate validation and independent scenes stay out of the search. The original is checked for measurable faces before the block search starts. Framing tests explicitly request the full face. For a generic subject such as “person”, the initial clothing and head-angle checks use solo portraits with a plain background. If an original control has a missing face, the whole pair can use up to two replacement seeds. Each comparison must use the same final seeds. Failed candidates get no special retries.
+
+If the base model crops faces, open **Review and edit test prompts → 6 clothed portraits**. This fills the prompt box with a headshot, indoor portrait, winter clothing, beach lighting, musical instruments and a café portrait pair. Set **Prompt subject** to a suitable class, for example **adult person** for a neutral adult subject. You can edit each line before starting. This pack does not change the fixed benchmark.
+
+When a second complete, copy-free epoch has matching run metadata and linear LoRA layout, V4.1 also tests a 50/50 mixture of their effective updates. Concatenating the factors doubles the rank and roughly doubles adapter storage. Neither source changes. The blend is temporary unless it passes both sets of checks and is selected. An unmodified strength recommendation never needs another copy of the file.
+
 ## What's new in the identity workflow
 
 - **Training → Krea 2 Lab → Refresh results** shows a view check per fixed prompt, the best identity epoch for that prompt and the current gap. Expand each row to see the exact wording. The angle warning needs at least three known observations. It measures approximate head direction only. Inspect framing separately. The timing estimate uses up to five recent training epochs and excludes sampling and calibration.

@@ -9,6 +9,7 @@ const k2Options = [
 ];
 
 const k2Presets = [
+  ["Smart Identity 5090", "Choose a person folder, then open Krea 2 Lab → Analyse for Smart Identity. Review the proposed settings before applying."],
   ["Identity 5090", "Start here for portraits. Rank 32 trains all blocks at 1 MP."],
   ["Attention Identity", "Experimental rank 32. Compare with Identity 5090 on the same images and seeds."],
   ["Attention Capacity", "Experimental rank 64. Compare with Attention Identity to isolate the effect of rank."],
@@ -56,11 +57,13 @@ function k2Guide() {
   const text = (title, message) => el("div", {class: "k2-copy"}, el("strong", {text: title}), el("p", {text: message}));
   const topics = [
     ["Photos", () => [
+      text("Start a new identity", "Select Smart Identity 5090 for a fresh single-person LoRA. Analyse the folder and review the suggested settings and reference pictures. The scan leaves your data untouched."),
+      call("Show Smart Identity", () => k2Reveal($("k2Smart"))),
       text("Check your dataset", "Run the quick check to find missing captions, repeated text, low-resolution images and possible duplicates."),
       text("Balance your selection", "Review one person’s photos at a time. The Lab suggests a mix of angles, expressions and framing. Check the face and quality warnings, then copy your picks with captions and masks to a new folder. Your originals stay untouched."),
       call("Show dataset tools", () => k2Reveal($("k2Inspect")))]],
     ["Presets", () => [
-      text("Choose a starting point", "The fork adds nine LoRA presets and one LoKR preset. These are experimental. Pick a preset before turning on Lab options."),
+      text("Choose a starting point", "Choose the starting preset before selecting individual Lab options. Test portrait presets with the same seed and prompts."),
       el("div", {class: "k2-recipes"}, k2Presets.map(([name, note]) => text(name, note))),
       call("Show preset picker", () => k2Reveal($("presets")))]],
     ["Scoring", () => [
@@ -76,6 +79,11 @@ function k2Guide() {
       text("Read the angles", "Results group faces by their estimated view from eye and nose landmarks. Check the images when a view is missing. A profile prompt can still produce a front view."),
       text("Watch for lost flexibility", "Likeness first ranks by the face score. A drop in prompt match as likeness improves flags an earlier checkpoint for comparison. The warning alone never stops training."),
       call("Show pinned prompts", () => jump("IDENTITY_PROMPTS"))]],
+    ["Checkpoint tests", () => [
+      text("Compare the photos", "Training loss alone cannot tell whether the face or the outfit is right. Expand a matched view in Refresh results to compare the current preview with the protected pick."),
+      text("Check your LoRA", "Run the 30-scene benchmark twice at different strengths. Compare matched faces, lost details and resemblance without the trigger. Open the report to see each example."),
+      text("Test changes", "For a completed Lab run, enable V4 and V4.1. The Profiler checks multiple epochs and a compatible 50/50 blend. Only candidates that pass the identity, prompt and independent vision checks can be published."),
+      call("Open Profiler", () => showTab("profiler"))]],
     ["Performance", () => [
       text("See where time and memory go", "The profile records time per step and peak VRAM by epoch. On the RTX 5090 it also skips transferring unused caption padding. The new photo presets enable native grouped-query attention."),
       text("Spend less time on previews", "With the RTX 5090 profile, each preview reuses text and position calculations across denoising steps when memory permits. New prompts, images and strengths each start with a fresh cache."),
@@ -233,12 +241,32 @@ function k2TrainingHealth(run) {
     " per check · Separate scales · White ring marks the protected pick at 1.00";
   const review = el("div", {class:"k2-checkpoints"});
   const d = run.diagnostics, timing = run.timing;
+  const note = run.advice?.at(-1);
+  if (note) {
+    review.append(el("strong", {text:(run.result === "finished" ? "At the final check · " : "Suggested next step · ") + note.action}),
+      el("small", {text:note.why + " Advice only. No training settings changed."}));
+    if (run.advice.length > 1) {
+      review.append(el("small", {text:"Recent guidance · " +
+        run.advice.map(e => "E"+e.epoch+" "+e.action).join(" → ")}));
+    }
+  }
   if (d?.mode === h.mode && d.epoch === latest.epoch) {
     if (d.prompts.length) review.append(el("strong", {text:"View checks · E" + d.epoch}));
     for (const p of d.prompts) {
       review.append(el("details", {}, el("summary", {text:"#"+p.index+" · "+(p.view || "unknown")+
         " · ID "+fmt(p.face)+" · Prompt "+fmt(p.clip)+" · Best ID E"+p.peak+" ("+fmt(p.gap)+" from best)"}),
         el("small", {text:p.prompt || "Prompt unavailable"})));
+      const pair = run.matches?.find(m => m.index === p.index);
+      if (pair) {
+        const pictures = el("div", {class:"k2-matched"});
+        for (const [path, title] of [[pair.best, "Pick E"+h.recommended], [pair.latest, "Latest E"+latest.epoch]]) {
+          const url = mediaUrl(path);
+          pictures.append(el("a", {href:url, target:"_blank", rel:"noopener"},
+            el("img", {loading:"lazy", src:url.replace("/api/media?", "/api/thumb?"), alt:title}),
+            el("small", {text:title+" · Seed "+pair.seed})));
+        }
+        review.lastElementChild.append(pictures);
+      }
     }
     for (const text of d.warnings) review.append(el("p", {class:"k2-health-state caution", text}));
     review.append(el("small", {text:"Studio comparison candidates at 1.00 · "+
@@ -247,7 +275,7 @@ function k2TrainingHealth(run) {
   if (timing?.seconds) review.append(el("p", {text:timing.seconds+" s per epoch · "+timing.peak+" GiB peak reserved"+
     (run.result === "running" && timing.remaining ? " · ~"+Math.ceil(timing.remaining/60)+" min training left, excluding previews and calibration" : "")}));
   return el("section", {class:"k2-health"}, head, grid, el("small", {text:label}), top, review,
-    el("p", {text:reason}), run.objective !== "protected" ?
+    note ? null : el("p", {text:reason}), run.objective !== "protected" ?
       el("small", {text:"Retrospective comparison only. The original training recommendation is unchanged."}) : null);
 }
 
@@ -268,7 +296,7 @@ function krea2Lab() {
   async function request(action, data, draw, quiet = false) {
     const id = ++ticket;
     if (!quiet) output.replaceChildren(hint("Working…"));
-    if (action === "review") output.append(hint("Running face and image analysis locally on CPU. Large folders can take several minutes."));
+    if (action === "review" || action === "smart") output.append(hint("Running face and image analysis locally on CPU. Large folders can take several minutes."));
     try {
       const r = await api("/api/krea2/" + action, data);
       if (id === ticket) {
@@ -293,6 +321,62 @@ function krea2Lab() {
     } catch (e) {
       if (id === ticket) output.replaceChildren(el("p", {role: "alert", text: e.message}));
     }
+  }
+  function smart() {
+    const snapshot = JSON.stringify(runBody());
+    request("smart", JSON.parse(snapshot), r => {
+      const panel = el("section", {class:"k2-health k2-recipe", id:"k2Recipe"});
+      output.append(panel);
+      panel.append(el("div", {class:"k2-health-head"}, el("strong", {text:"Dataset health · Smart Identity"}),
+        el("span", {class:"k2-health-state", text:r.eligible + " / " + r.total + " suggested"})),
+        hint("Median " + r.native + " MP · " + r.distant + " distant faces · " +
+          Object.entries(r.angles).map(([k,v]) => k + " " + v).join(" · ")));
+      if (r.references.length) panel.append(hint("Suggested references · " + r.references.join(", ")));
+      if (r.priority.length) panel.append(hint("Priority photos · " + r.priority.join(", ")));
+      if (r.warnings.length) panel.append(el("details", {},
+        el("summary", {text:r.warnings.length + " items to review"}),
+        ...r.warnings.map(x => el("div", {}, el("p", {text:x.text}), hint(x.examples.join(" · "))))));
+      if (!r.reasons.length) {
+        panel.append(el("p", {role:"alert", text:r.warnings.at(-1)?.text || "Check the dataset."}));
+        return;
+      }
+      const fmt = v => v == null || v === "" ? "—" : typeof v === "object" ? JSON.stringify(v)
+        : typeof v === "boolean" ? v ? "On" : "Off" : String(v);
+      const labels = new Map(S.fam.form.sections.flatMap(s=>s.rows).filter(Boolean).map(row=>[row.key,row.label]));
+      panel.append(el("strong", {text:"Suggested starting settings"}),
+        ...r.reasons.map(hint), el("details", {}, el("summary", {text:"Review " + r.changes.length + " setting changes"}),
+          table(["Setting", "Current", "Suggested"], r.changes.map(c=>[labels.get(c.key) || c.key,fmt(c.before),fmt(c.after)]))));
+      const status = el("p", {role:"status"});
+      let previous, applied;
+      const stale = "The folder, form or run has changed. Analyse again.";
+      const apply = button("Apply recommendations", async () => {
+        apply.disabled = true;
+        try {
+          const current = await api("/api/run");
+          if (!panel.isConnected || JSON.stringify(runBody()) !== (applied || snapshot)
+              || current.running || ["starting","running","paused","pausing"].includes(current.state)) {
+            status.textContent = stale;
+            return;
+          }
+          const undo = !!applied;
+          if (undo) S.values = previous;
+          else {
+            previous = JSON.parse(JSON.stringify(S.values));
+            Object.assign(S.values, r.patch);
+          }
+          syncInputs(Object.keys(r.patch));
+          await refreshState();
+          saveStateSoon();
+          applied = undo ? null : JSON.stringify(runBody());
+          apply.textContent = undo ? "Apply recommendations" : "Undo settings";
+          status.textContent = undo ? "Previous settings restored." : "Settings applied. Check Samples and references before starting.";
+        } catch(e) { status.textContent = e.message; }
+        finally { apply.disabled = false; }
+      }, "k2ApplyRecipe");
+      if (r.changes.length) panel.append(line(apply), status);
+      else panel.append(hint("The suggested settings already match the form."));
+      panel.append(hint("Recommendations are estimates. Photos, captions and sampling weights stay unchanged. Applying never starts training."));
+    });
   }
   function inspect() {
     request("dataset", runBody(), r => {
@@ -552,9 +636,9 @@ function krea2Lab() {
         })));
     });
   }
-  body.append(hint("For a person, try the Identity 5090 preset. Enable scoring or RAW comparison in the training settings below. " +
+  body.append(hint("For a person, choose Smart Identity 5090 and analyse the folder before starting. Enable scoring or RAW comparison in the training settings below. " +
     "Use a fixed seed and a sample showing the face in a new pose or setting."),
-    line(button("Check dataset", inspect, "k2Inspect"), button("Review and balance photos", review), button("Refresh results", results, "k2Results"),
+    line(button("Analyse for Smart Identity", smart, "k2Smart"), button("Check dataset", inspect, "k2Inspect"), button("Review and balance photos", review), button("Refresh results", results, "k2Results"),
       button("Open Auto Profiler", () => showTab("profiler"), "k2AutoProfile")),
     hint("Review one subject per folder. Photos stay local. First use may download face models and OpenCLIP (~605 MB). " +
       "Copying creates an independent subset under training_data and leaves your source files alone."),

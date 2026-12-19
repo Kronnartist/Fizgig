@@ -9,6 +9,14 @@ PAIRS = [
      "a close front-facing portrait of a {subject} in a train station"),
 ]
 
+# A neutral class noun can give the model very little to anchor a face in a crowd or under a hood.
+SOLO_PAIRS = [
+    ("Clothing", "a head and shoulders portrait of one {subject} facing the camera, yellow sweater, gray wall",
+     "a head and shoulders portrait of one {subject} facing the camera, purple sweater, gray wall"),
+    ("Pose", "a studio headshot of one {subject} in a navy turtleneck, side profile of the face, plain gray wall",
+     "a studio headshot of one {subject} in a navy turtleneck, front-facing view of the face, plain gray wall"),
+]
+
 # Group related details by scene. The changed attribute is always checked in both directions.
 TESTS = [
     ("Framing", "a {subject} in a blue jacket standing outdoors, {detail}",
@@ -49,12 +57,28 @@ def setup(spec):
             group.append(row)
 
     spec["screen_scenes"] = []
-    for name, a, b in PAIRS:
-        pair(spec["screen_scenes"], name, a.format(subject=subject), b.format(subject=subject))
+    neutral = subject.strip().casefold() in {"person", "individual", "human", "adult", "adult person"}
+    if spec.get("enhanced") and neutral:
+        spec["solo_controls"] = True
+    control_noun = "adult person" if spec.get("solo_controls") and subject.casefold() == "person" else subject
+    for name, a, b in SOLO_PAIRS if spec.get("solo_controls") else PAIRS:
+        pair(spec["screen_scenes"], name, a.format(subject=control_noun), b.format(subject=control_noun))
     spec["audit_start"] = len(spec["scenes"])
     for name, template, a, b, fixed in TESTS[:{"quick": 2, "deep": 3, "ultimate": 4}[spec["depth"]]]:
+        if spec.get("enhanced") and name == "Framing":
+            template = "{detail} photograph of one {subject} in a blue jacket outdoors, full face clearly visible"
+            a, b = "close-up portrait", "waist-up"
         pair(spec["scenes"], name, template.format(subject=subject, detail=a),
              template.format(subject=subject, detail=b), fixed)
+    if spec.get("enhanced"):
+        from .profile_enhanced import PROBES
+        spec["probe_scenes"] = []
+        for name, template, a, b in PROBES:
+            actor = control_noun
+            if spec.get("solo_controls") and name not in ("Clothing", "Setting"):
+                actor += " wearing a white shirt"
+            prefix = template.format(subject=actor)
+            pair(spec["probe_scenes"], name, prefix+a, prefix+b)
 
 
 def select(runs, scenes):
@@ -108,7 +132,24 @@ def check_epochs(engine, job, data, render, state, live):
         label = "Studio E" + str(c["epoch"]) if c["epoch"] else "LoRA off"
         thumbs = data["thumbs"][label] = []
         rows = render(state(c["strength"], {}), tasks, label, thumbs, baseline=not c["epoch"], pool=scenes)
-        if not c["epoch"]:
+        if data.get("enhanced") and len(runs) == 1:
+            # Freeze valid, matched base and incumbent controls before loading any challenger.
+            off = runs[0]["rows"]
+            for j in range(0, len(tasks), 4):
+                for attempt in range(2):
+                    chunk = rows[j:j+4] + off[j:j+4]
+                    if all(r["valid"] for r in chunk) or any(r.get("copy") for r in chunk):
+                        break
+                    data.setdefault("studio_retries", []).append(dict(scene=tasks[j][0], seed=tasks[j][1]))
+                    group = [(i, seed+100000, plain) for i, seed, plain in tasks[j:j+4]]
+                    tasks[j:j+4] = group
+                    for key, target, strength in (("LoRA off", off, 0.), (label, rows, c["strength"])):
+                        frames = []
+                        target[j:j+4] = render(state(strength, {}), group, key + " retry", frames,
+                                               baseline=key == "LoRA off", pool=scenes)
+                        data["thumbs"][key][j:j+4] = frames
+            runs[0]["metrics"] = summary(off)
+        elif not c["epoch"] and not data.get("enhanced"):
             # Retry only a missing face in the LoRA-off control. Freeze the replacement
             # seed for both directions and both trigger states before trying any epoch.
             for j in range(0, len(tasks), 4):
@@ -123,6 +164,11 @@ def check_epochs(engine, job, data, render, state, live):
                          metrics=summary(rows), rows=rows))
         if len(runs) == 2 and not all(run["metrics"] for run in runs):
             break
+    data["missing_controls"] = [
+        dict(label=run["label"], missing=sum(1 for row in run["rows"] if not row["valid"]),
+             total=len(run["rows"])) for run in runs[:2] if not run["metrics"]]
+    off = runs[0]["rows"]
+    data["base_face_losses"] = sum(a["valid"] and not b["valid"] for a, b in zip(off[1::2], off[::2]))
     chosen = select(runs, scenes)
     data["studio_epoch"] = chosen["epoch"]
     pick = next(c for c in candidates if c["epoch"] == chosen["epoch"])
@@ -142,9 +188,12 @@ def report(data):
     out = ['<h3>Studio checkpoint comparison</h3>',
            f'<p>Search source E{data["studio_epoch"]}. Four scenes, three seeds, each with and without the trigger. '
            'Leakage is the change in no-trigger similarity relative to LoRA off. Lower is better. '
-           f'Checked {data["indexed"]} of {data["dataset_size"]} photos for near copies.</p>',
+           f'Checked {data["indexed"]} of {data["dataset_size"]} photos for near copies. '
+           f'Control seed replacements · {len(data.get("studio_retries", []))}.</p>',
            '<div style="overflow:auto"><table><tr><th>Source</th><th>Strength</th><th>Identity</th>'
            '<th>Weakest</th><th>Prompt</th><th>Leakage</th><th>Screen</th></tr>']
+    if data.get("solo_controls"):
+        out.insert(1, "<p>Neutral subject · Solo portraits keep the face in view during clothing and angle checks.</p>")
     for r in runs:
         metrics = r["metrics"] or {}
         reasons = " / ".join(r.get("reasons", []))

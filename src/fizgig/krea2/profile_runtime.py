@@ -55,7 +55,7 @@ class Runtime:
         self.gpu_times = []
         self.score_times = []
         self.start = time.perf_counter()
-        self.telemetry = data["telemetry"] = dict(resident_prompts=0, cache_hits=0, generated=0)
+        self.telemetry = data["telemetry"] = dict(resident_prompts=0, cache_hits=0, generated=0, released=0)
         if self.active and job["auto"].get("resume") and job.get("profiles_dir"):
             from fizgig.krea2.profile_journal import Journal
             self.journal = Journal(job)
@@ -72,6 +72,16 @@ class Runtime:
                               prompts=len(texts), encode_seconds=round(time.perf_counter()-start, 3))
 
     def generate(self, state, seed, text, size):
+        if self.contexts:
+            # A second application can claim memory between previews. Release only our optional cache.
+            import torch
+            free = torch.cuda.mem_get_info(self.engine.device)[0]
+            low = self.telemetry.get("lowest_free_mib", free // 2**20)
+            self.telemetry["lowest_free_mib"] = min(low, free // 2**20)
+            if free < 5 * 2**30:
+                self.telemetry["released"] = len(self.contexts)
+                self.contexts.clear()
+                torch.cuda.empty_cache()
         options = {"override_ctx": self.contexts[text]} if text in self.contexts else {}
         start = time.perf_counter()
         image = self.engine.generate_preview(state, seed=seed, prompt=text, width=size, height=size, **options)

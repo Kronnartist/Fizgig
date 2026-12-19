@@ -5070,15 +5070,29 @@ function pfV2Estimate() {
   const scenes = n - 2 + extra;
   const [screen, seeds, variants, audit] = {quick: [44, 1, 7, 8], deep: [148, 2, 7, 12],
     ultimate: [768, 3, 10, 32]}[$("pfV2Depth").value];
-  const v4 = !pfDirect() && $("pfV4Compare").checked;
-  $("pfVersion").textContent = v4 ? "V4" : "V3";
-  $("pfV4Row").hidden = pfDirect() || !S.pf.compareEpochs;
+  const bench = S.pf.benchmark && pfV2Kind() === "person" && $("pfBenchmark").checked;
+  $("pfBenchRow").hidden = !S.pf.benchmark || pfV2Kind() !== "person";
+  $("pfBenchHint").hidden = !bench;
+  $("pfBenchScaleRow").hidden = !bench || pfDirect();
+  $("pfAuditHint").hidden = !!bench;
+  $("pfOptimizeHint").hidden = !!bench;
+  $("pfV2Tests").hidden = !!bench;
+  $("pfPortraits").hidden = pfV2Kind() !== "person" || !S.pf.portraits?.length;
+  $("pfV2TwoWay").closest(".pf-auto-line").hidden = !!bench;
+  const v4 = !bench && !pfDirect() && $("pfV4Compare").checked;
+  const plus = S.pf.enhanced && v4 && $("pfEnhanced").checked;
+  $("pfPlusRow").hidden = !v4 || !S.pf.enhanced;
+  $("pfPlusHint").hidden = !plus;
+  $("pfV3Vision").disabled = !!plus;
+  if (plus) $("pfV3Vision").checked = true;
+  $("pfVersion").textContent = bench ? "· Benchmark" : plus ? "V4.1" : v4 ? "V4" : "V3";
+  $("pfV4Row").hidden = !!bench || pfDirect() || !S.pf.compareEpochs;
   $("pfV4Hint").hidden = !v4;
-  $("pfV2Estimate").textContent = n < 4 || n > 10 ? "Enter 4 to 10 scenes." :
+  $("pfV2Estimate").textContent = bench ? "30 scenes × " + seeds + " seed(s) × 4 conditions · " + (120 * seeds) + " renders" : n < 4 || n > 10 ? "Enter 4 to 10 scenes." :
     twoWay && !extra ? "Add an alternative after | on line 3 or later, or turn off two-way tests." :
     (screen === 44 ? "Block groups" : "Individual blocks") + " · " + scenes + " validation prompts × " + seeds +
     (seeds === 1 ? " seed" : " seeds") + " + independent checks · Up to " +
-    (screen + (2 * scenes * seeds + audit) * variants + (v4 ? 120 + audit : 0)) + " renders for 33 blocks before retries";
+    (screen + (2 * scenes * seeds + audit) * variants + (v4 ? 120 + audit : 0) + (plus ? 68 + 2*scenes*seeds + audit : 0)) + " renders for 33 blocks before retries";
 }
 
 function pfV2Prompts(reset = false) {
@@ -5110,7 +5124,17 @@ function pfV2Options() {
   const result = {input: $("pfV2Input").value, version: S.pf.compareEpochs && !pfDirect() && $("pfV4Compare").checked ? 4 : 3, resume: $("pfV3Resume").checked,
     vision: $("pfV3Vision").checked, depth: $("pfV2Depth").value, kind: pfV2Kind(),
     two_way: $("pfV2TwoWay").checked, subject: $("pfV2Subject").value.trim(), prompts: $("pfV2Prompts").value.trim()};
-  if (!result.prompts) throw new Error("Enter your test scenes or choose Use defaults.");
+  if (S.pf.benchmark && pfV2Kind() === "person" && $("pfBenchmark").checked) {
+    Object.assign(result, {benchmark:true, version:3, prompts:""});
+    if (!pfDirect() && $("pfBenchScale").value) {
+      result.benchmark_strength = Number($("pfBenchScale").value);
+      if (!(result.benchmark_strength > 0 && result.benchmark_strength <= 2))
+        throw new Error("Test strength must be above 0 and at most 2.");
+    }
+  } else if (!result.prompts) throw new Error("Enter your test scenes or choose Use defaults.");
+  if (result.version === 4 && S.pf.enhanced && $("pfEnhanced").checked) {
+    Object.assign(result, {enhanced:true, vision:true});
+  }
   if (pfDirect()) Object.assign(result, {lora: $("pfV2Path").value.trim(), trigger: $("pfV2Trigger").value.trim(),
     strength: Number($("pfV2Strength").value), photos: S.pf.v2Photos || []});
   return result;
@@ -5142,7 +5166,7 @@ function wirePromptProfile() {
     $("pfV2Subject").value = "";
     pfAutoPick();
   };
-  $("pfV4Compare").onchange = pfV2Estimate;
+  $("pfEnhanced").onchange = $("pfBenchmark").onchange = $("pfV4Compare").onchange = pfV2Estimate;
   $("pfV2TwoWay").onchange = $("pfV2Depth").onchange = $("pfV2Prompts").oninput = pfV2Estimate;
   $("pfV2Default").onclick = () => pfV2Prompts(true);
   $("pfV3Restore").onclick = () => {
@@ -5166,13 +5190,21 @@ function wirePromptProfile() {
     $("pfV2Depth").value = item.depth;
     $("pfV2TwoWay").checked = item.two_way;
     $("pfV3Resume").checked = true;
+    $("pfBenchmark").checked = !!item.benchmark;
+    $("pfBenchScale").value = item.benchmark_strength ?? "";
+    $("pfEnhanced").checked = !!item.enhanced;
     $("pfV4Compare").checked = item.version === 4;
     $("pfV3Vision").checked = item.vision;
     $("pfV2Subject").value = item.subject;
     pfAutoPick();
-    $("pfV2Prompts").value = item.prompts;
+    if (!item.benchmark) $("pfV2Prompts").value = item.prompts;
     pfV2Estimate();
     $("pfAutoStatus").textContent = "Setup restored. Check the source and press Start to resume.";
+  };
+  $("pfPortraits").onclick = () => {
+    $("pfV2Prompts").value = S.pf.portraits.join("\n");
+    $("pfV2Saved").textContent = "Portrait tests loaded. For a neutral adult subject, enter “adult person” in Prompt subject.";
+    pfV2Estimate();
   };
   $("pfV3Challenge").onclick = () => {
     $("pfV2Prompts").value = S.pf.challenges[pfV2Kind()].join("\n");
@@ -5239,14 +5271,43 @@ async function pfAutoSources() {
     $("pfV3History").hidden = !reports.length;
     $("pfV3Reports").replaceChildren(...reports.map(item => el("a", {target:"_blank", rel:"noopener",
       href: "/api/profile/report?path=" + encodeURIComponent(item.path) + "&t=" + encodeURIComponent(TOKEN),
-      text: item.created.slice(0, 16).replace("T", " ") + " · " + item.name + " · V" + item.version +
+      text: item.created.slice(0, 16).replace("T", " ") + " · " + item.name + (item.benchmark ? " · Benchmark" : item.enhanced ? " · V4.1" : " · V" + item.version) +
         " · " + item.renders + " images · " + (item.changed ? "Exported" : "Original") +
         " at " + Number(item.use_at).toFixed(3)})));
     if (!S.pf.suites && !response.runs.length) $("pfV2Input").value = "file";
+    S.pf.benchmark = response.benchmark === true;
+    S.pf.enhanced = response.enhanced === true;
+    const board = $("pfComparisons");
+    const benchmarks = reports.filter(r=>r.benchmark && r.overall);
+    board.hidden = !benchmarks.length;
+    board.replaceChildren();
+    if (benchmarks.length) {
+      const number = x => Number.isFinite(x) ? x.toFixed(3) : "—";
+      board.append(el("strong",{text:"Recent identity benchmarks"}),
+        el("p",{class:"field-hint", text:"Compare the same group and face coverage. Higher identity and prompt fit are better. Lower leakage is better."}));
+      for (const b of benchmarks) {
+        const v = b.overall;
+        board.append(el("div", {class:"k2-bench-row"},
+          el("a",{target:"_blank",rel:"noopener",href:"/api/profile/report?path="+encodeURIComponent(b.path)+"&t="+encodeURIComponent(TOKEN),
+            text:b.name+" × "+number(b.use_at)}),
+          el("small",{text:"Group "+b.cohort.slice(0,8)+" · Faces "+v.faces+"/"+v.total+
+            " · Identity "+number(v.identity)+" · Prompt "+number(v.fit)+" · Leakage "+number(v.leakage)+
+            (b.vision ? " · Details "+v.confirmed+"/"+v.total : "")})));
+        if (b.change) {
+          const c = b.change, signed = n => (n > 0 ? "+" : "") + number(n);
+          const line = "Compared with "+b.versus+" × "+number(b.previous_at)+" · Identity "+signed(c.identity)+
+            " on "+c.paired+" matched faces · Prompt "+signed(c.fit)+" · Lost faces "+c.lost_faces+
+            (c.leak_count ? " · Leakage "+signed(c.leakage)+" on "+c.leak_count+" pairs" : "")+
+            (b.vision ? " · Details gained "+c.gained+", lost "+c.lost : "");
+          board.append(el("p",{class:"field-hint", text:line}));
+        }
+      }
+    }
     S.pf.compareEpochs = response.compare_epochs === true;
     if (!S.pf.compareEpochs) $("pfV4Compare").checked = false;
     S.pf.suites = response.suites;
     S.pf.challenges = response.challenges;
+    S.pf.portraits = response.portraits;
     S.pf.runs = response.runs;
     list.replaceChildren(...S.pf.runs.map(r => el("option", {value: r.id, text: r.name})));
     if (S.pf.runs.some(r => r.id === prev)) list.value = prev;
@@ -5294,7 +5355,7 @@ function pfAutoStatus(st, busy) {
     return;
   }
   const source = auto.epoch ? "Epoch " + auto.epoch : auto.source;
-  result.append(el("strong", {text: "Last result · " + source + " · Load at " + (auto.use_at ?? auto.strength).toFixed(3)}));
+  result.append(el("strong", {text: "Last result · " + source + (auto.benchmark ? " · Tested at " : " · Load at ") + (auto.use_at ?? auto.strength).toFixed(3)}));
   if (auto.reason) result.append(el("p", {text: auto.reason}));
   for (const item of auto.recommendations || auto.exports || []) {
     const scale = item.use_at == null ? "" : " at " + item.use_at.toFixed(3);

@@ -3396,7 +3396,15 @@ label[title]:has(.tip-mark) { cursor: help; }
 .k2-photo input {flex-shrink:0}
 
 /* Krea 2 matched validation */
+.k2-bench-row {display:flex; flex-wrap:wrap; gap:6px 12px; padding:7px 0; border-top:1px solid var(--border); overflow-wrap:anywhere; font-variant-numeric:tabular-nums}
+.k2-recipe {display:grid; gap:8px; min-width:0; overflow-wrap:anywhere}
+.k2-recipe>details {min-width:0}
+.k2-recipe summary {cursor:pointer}
+.k2-recipe .k2-table td {white-space:normal; overflow-wrap:anywhere; max-width:25em}
+#k2Smart,#k2ApplyRecipe {border-color:rgba(97,212,188,.6); color:var(--text); font-weight:600}
 .k2-health {padding:16px; margin:12px 0; border-radius:12px; background:rgba(116,149,203,.065); border:1px solid var(--border)}
+.k2-matched {display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); max-width:720px; gap:8px; margin-top:8px}
+.k2-matched img {width:100%; display:block; border-radius:6px; object-fit:contain}
 .k2-health-head,.k2-shortlist {display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between}
 .k2-health-state {color:#61d4bc; font-size:12px; background:rgba(62,191,165,.11); padding:5px 10px; border-radius:15px}
 .k2-health-state.caution {color:#efbc78; background:rgba(239,188,120,.12)}

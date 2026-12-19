@@ -240,6 +240,10 @@ KREA2 = FamilyDescription(
             **_preset(32, lr=5e-5, epochs=30, mp="1.0"), "KREA2_PROFILE": True, "NATIVE_GQA": True,
             "ADAPTIVE_LR_MIN": "5e-5", "ADAPTIVE_LR_MAX": "1e-4", "BATCH_SIZE": "1",
         }),
+        ("✨ Krea 2 Smart Identity 5090 (analyse in Lab)", {
+            **_photo(32, 5e-5, 30), "KREA2_PER_IMAGE_LR": False,
+            "KREA2_SMART": True, "KREA2_VALIDATION": "Turbo only", "KREA2_CALIBRATE": True,
+        }),
         ("✨ Krea 2 Attention Identity (rank 32, 1 MP)", {
             **_photo(32, 5e-5, 30), "KREA2_ATTENTION_ONLY": True,
         }),

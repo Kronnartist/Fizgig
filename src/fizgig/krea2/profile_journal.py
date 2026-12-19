@@ -42,6 +42,8 @@ class Journal:
                         references=[_file(p, True) for p in job["baselines"]],
                         runtime=[str(torch.__version__), torch.cuda.get_device_name(0) if torch.cuda.is_available()
                                  else "cpu"])
+        if job["auto"].get("benchmark"):
+            material.update(photos=job.get("photo_signature"))
         if job.get("checkpoints"):
             material.update(checkpoints=[(c, _file(c["path"], True)) for c in job["checkpoints"]],
                             photos=job["photo_signature"])
@@ -67,8 +69,13 @@ class Journal:
         self.setup = dict(size=job["size"], name=Path(job["lora"]).name, run=job.get("auto_run_id", ""),
                           prompts="\n".join(prompts), depth=spec["depth"], kind=spec["kind"],
                           subject=spec["subject"], vision=spec["vision"], two_way=spec["two_way"])
+        if spec.get("benchmark"):
+            self.setup["benchmark"] = True
+            self.setup["benchmark_strength"] = spec.get("benchmark_strength")
         if spec["version"] == 4:
             self.setup["version"] = 4
+            if spec.get("enhanced"):
+                self.setup["enhanced"] = True
         if not self.setup["run"]:
             self.setup.update(lora=job["lora"], photos=job["baselines"], trigger=spec["trigger"],
                               strength=spec["strength"])
