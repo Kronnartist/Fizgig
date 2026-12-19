@@ -213,6 +213,7 @@ function defaults() {
 
 function renderAll() {
   $("familyNotes").textContent = S.fam.model_note || "";
+  if ($("k2Start")) $("k2Start").hidden = S.family !== "krea2" || typeof k2Guide !== "function";
   for (const st of document.querySelectorAll(".family-status")) {    // the model's status line (description status_note)
     st.textContent = S.fam.status_note || "";
     st.style.display = S.fam.status_note ? "" : "none";
@@ -293,7 +294,10 @@ function triggerCheckBlock() {
 
 function renderSections(tab, host) {
   host.innerHTML = "";
-  if (tab === "training" && S.family === "krea2" && typeof krea2Lab === "function") host.append(krea2Lab());
+  if (tab === "training" && S.family === "krea2" && typeof krea2Lab === "function") {
+    if (typeof k2Guide === "function") host.append(k2Guide());
+    host.append(krea2Lab());
+  }
   if (!S.secShut) S.secShut = {};
   for (const sec of S.fam.form.sections.filter((s) => s.tab === tab)) {
     // open or closed as the form says, or as you left it this session (a family switch redraws the cards)
@@ -1051,6 +1055,7 @@ async function refreshState() {
     d.style.display = extras.some((c) => c.style.display !== "none") ? "" : "none";
   });
   turboFollow();
+  if (S.family === "krea2" && typeof k2GuideState === "function") k2GuideState(hidden);
   if (S.state.pending) setTimeout(refreshStateSoon, 2500);   // a note still being worked out (the fine-tune plan)
 }
 
@@ -1135,6 +1140,7 @@ async function renderPresets() {
   sel.value = names.includes(S.values.__preset) ? S.values.__preset : "";
   // the note a model gives one of its presets (MiniMax H3's rank 16: for larger datasets), beside the box
   const note = () => { $("presetNote").textContent = [(Object.fromEntries(S.fam.preset_notes || []))[sel.value] || "",
+    fam === "krea2" && typeof k2PresetNote === "function" ? k2PresetNote(sel.value) : "",
     S.presetBack && S.presetBack === sel.value ? "The normal view starts clean: your settings are back to this preset." : ""]
     .filter(Boolean).join(" "); };
   note();

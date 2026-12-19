@@ -1,5 +1,117 @@
 "use strict";
 
+// The fork guide only navigates. It never changes form values, queues work or starts a scan.
+const k2Options = [
+  ["PROFILE", "Profiling"], ["SCORE", "Identity scoring"], ["PAIR", "RAW + Turbo"],
+  ["STOP", "Early stop"], ["CALIBRATE", "Strength sweep"],
+];
+
+const k2Presets = [
+  ["Identity 5090", "Start here for portraits. Rank 32 trains all blocks at 1 MP."],
+  ["Identity Ultra", "Rank 64 gives the LoRA more capacity. Face boost puts extra weight on facial detail."],
+  ["Natural Skin", "A lower learning rate and 1.5 MP target suit detailed, lightly retouched photos."],
+  ["Identity Flexible", "Try early and middle blocks when you want to vary poses and styling."],
+  ["Small Dataset", "Rank 8 limits capacity for a small photo collection."],
+  ["Large Dataset", "Ten passes keep the step count down on a large collection."],
+  ["Full Body", "A 1.5 MP target and face and hair boost help when faces occupy less of the frame."],
+  ["Multi-Identity", "Use two subject folders, each with its own trigger and class. Isolation helps keep them separate."],
+  ["5090 Maximum Speed", "Quick trials at 0.25 MP with INT8 and fewer blocks. This is a fixed preset."],
+  ["LoKR", "Try a Kronecker adapter with factor 8 and a learning rate of 0.00005."],
+];
+
+function k2PresetNote(name) {
+  const preset = k2Presets.find(([label]) => name.startsWith("✨ Krea 2 " + label + " ("));
+  return preset ? preset[1] : "";
+}
+
+function k2Reveal(node) {
+  if (!node) return;
+  const section = node.closest(".section-card[data-section]");
+  if (section?.querySelector(":scope > .card-content.collapsed"))
+    section.querySelector(".collapsible-header").click();
+  for (let p = node.parentElement; p; p = p.parentElement)
+    if (p.tagName === "DETAILS") p.open = true;
+  const target = node.closest(".form-row") || node;
+  node.focus({preventScroll: true});
+  target.scrollIntoView({block: "center", inline: "nearest"});
+  target.classList.add("k2-located");
+  setTimeout(() => target.classList.remove("k2-located"), 2300);
+}
+
+function k2Guide() {
+  const start = $("k2Start");
+  if (start) start.onclick = () => {
+    showTab("training");
+    $("k2About").open = true;
+    k2Reveal($("k2About").querySelector("summary"));
+  };
+  const about = el("details", {id: "k2About", open: !!S.k2GuideOpen});
+  about.addEventListener("toggle", () => { if (about.isConnected) S.k2GuideOpen = about.open; });
+  const call = (text, onclick) => el("button", {type: "button", class: "btn btn-sm", text, onclick});
+  const jump = (key) => k2Reveal($("f_KREA2_" + key));
+  const text = (title, message) => el("div", {class: "k2-copy"}, el("strong", {text: title}), el("p", {text: message}));
+  const topics = [
+    ["Photos", () => [
+      text("Check your dataset", "Run the quick check to find missing captions, repeated text, low-resolution images and possible duplicates."),
+      text("Balance your selection", "Review one person’s photos at a time. The Lab suggests a mix of angles, expressions and framing. Check the face and quality warnings, then copy your picks with captions and masks to a new folder. Your originals stay untouched."),
+      call("Show dataset tools", () => k2Reveal($("k2Inspect")))]],
+    ["Presets", () => [
+      text("Choose a starting point", "The fork adds nine LoRA presets and one LoKR preset. These are experimental. Pick a preset before turning on Lab options."),
+      el("div", {class: "k2-recipes"}, k2Presets.map(([name, note]) => text(name, note))),
+      call("Show preset picker", () => k2Reveal($("presets")))]],
+    ["Scoring", () => [
+      text("Find the best epoch", "Identity scoring uses AdaFace for likeness and OpenCLIP for prompt match. The report picks an epoch for each and one for balance. Use a visible face, a fixed seed and matching save and preview intervals."),
+      text("Compare RAW and Turbo", "Enable identity scoring and RAW + Turbo to compare the same prompts and seeds. RAW uses 28 steps at CFG 4.5. Turbo uses your Samples settings. When paired, early stopping requires sustained decline in both modes."),
+      text("Find a LoRA strength", "When either mode sets a new best, the sweep tests six strengths from 0.50 to 1.20 in both modes. This adds ten renders per prompt. Click Refresh results to see the recommended checkpoint and strength for each mode."),
+      call("Show results button", () => k2Reveal($("k2Results")))]],
+    ["Performance", () => [
+      text("See where time and memory go", "The profile records time per step and peak VRAM by epoch. On the RTX 5090 it also skips transferring unused caption padding. The new photo presets enable native grouped-query attention."),
+      text("Spend less time on previews", "The fork keeps preview noise on the GPU and reuses the image grid for guidance. Training also skips building unused position and mask data."),
+      text("Compare training settings", "Compare ranks, learning rates and block groups across up to 12 runs. Preview the list before queueing. You choose when to start the queue."),
+      call("Show experiment planner", () => k2Reveal($("k2Plan")))]],
+  ];
+  const nav = el("div", {class: "k2-topics", role: "group", "aria-label": "Guide topics"});
+  const panel = el("div", {class: "k2-panel", id: "k2Topic"});
+  const select = i => {
+    S.k2GuideTopic = i;
+    [...nav.children].forEach((b, j) => b.setAttribute("aria-pressed", String(j === i)));
+    panel.replaceChildren(...topics[i][1]());
+  };
+  topics.forEach(([name], i) => nav.append(el("button", {type: "button", "aria-controls": "k2Topic",
+    onclick: () => select(i)}, el("span", {"aria-hidden": "true", text: "0" + (i + 1)}), name)));
+  select(S.k2GuideTopic || 0);
+  about.append(el("summary", {}, el("span", {class: "k2-brand", text: "Kronnartist fork"}),
+    el("strong", {text: "What’s new in Krea 2?"}), el("span", {class: "k2-caret", "aria-hidden": "true"})), nav, panel);
+  const links = el("div", {class: "k2-shortcuts", id: "k2Links"},
+    el("span", {text: "Jump to setting"}), k2Options.map(([key, name]) =>
+      el("button", {type: "button", onclick: () => jump(key)}, name, el("b"))));
+  return el("section", {class: "section-card k2-guide", "aria-label": "Krea 2 fork guide"}, about, links,
+    el("p", {id: "k2Context", hidden: true}));
+}
+
+function k2GuideState(hidden) {
+  const links = $("k2Links");
+  if (!links) return;
+  const note = $("k2Context");
+  const calibrate = !!S.values.KREA2_CALIBRATE;
+  const available = !hidden.has("KREA2_PROFILE");
+  links.hidden = !available;
+  note.textContent = !available ? "Lab checks are available for standard Krea 2 LoRA and LoKR runs."
+    : calibrate ? "The strength sweep includes identity scoring and RAW + Turbo. Allow ten additional renders per prompt on each new leading epoch."
+    : S.values.KREA2_STOP && !S.values.KREA2_SCORE ? "Enable identity scoring to use early stop." : "";
+  note.hidden = !note.textContent;
+  links.querySelectorAll("button").forEach((button, i) => {
+    const key = k2Options[i][0];
+    const included = calibrate && (key === "SCORE" || key === "PAIR");
+    const on = included || !!S.values["KREA2_" + key];
+    const input = $("f_KREA2_" + key);
+    button.disabled = !input || hidden.has("KREA2_" + key);
+    button.classList.toggle("k2-on", on);
+    button.querySelector("b").textContent = included ? "Included" : on ? "On" : "Off";
+    input?.closest(".form-row")?.classList.add("k2-feature");
+  });
+}
+
 // Constructed only for Krea 2. Use the same form snapshot, authenticated requests and queue as Training.
 function krea2Lab() {
   const card = el("details", {class: "section-card k2-lab"});
@@ -8,7 +120,7 @@ function krea2Lab() {
   const hint = text => el("p", {class: "field-hint", text});
   const line = (...kids) => el("div", {class: "k2-line"}, ...kids);
   const field = (name, input) => el("label", {}, name, input);
-  const button = (text, onclick) => el("button", {type: "button", class: "btn", text, onclick});
+  const button = (text, onclick, id) => el("button", {type: "button", class: "btn", text, onclick, id});
   const table = (heads, rows) => el("div", {class: "k2-table"}, el("table", {},
     el("thead", {}, el("tr", {}, heads.map(text => el("th", {text})))),
     el("tbody", {}, rows.map(row => el("tr", {}, row.map(text => el("td", {text})))))));
@@ -209,12 +321,12 @@ function krea2Lab() {
   }
   body.append(hint("For a person, try the Identity 5090 preset. Enable scoring or RAW comparison in the training settings below. " +
     "Use a fixed seed and a sample showing the face in a new pose or setting."),
-    line(button("Check dataset", inspect), button("Review and balance photos", review), button("Refresh results", results)),
+    line(button("Check dataset", inspect, "k2Inspect"), button("Review and balance photos", review), button("Refresh results", results, "k2Results")),
     hint("Review one subject per folder. Photos stay local. First use may download face models and OpenCLIP (~605 MB). " +
       "Copying creates an independent subset under training_data and leaves your source files alone."),
     hint("Enable scoring and RAW comparison together for separate epoch picks. Find the best LoRA strength includes " +
       "both and adds ten renders per prompt whenever either mode sets a new best."),
-    el("details", {}, el("summary", {text: "Plan a LoRA experiment"}),
+    el("details", {}, el("summary", {id: "k2Plan", text: "Plan a LoRA experiment"}),
       hint("One run per combination, up to 12. Alpha matches rank. Rates are constant, without per-image adjustments or recaptioning. Each run profiles performance, " +
         "saves every epoch and previews every epoch if Samples are on. Other settings come from the current form."),
       line(field("Ranks", ranks), field("Learning rates", rates), field("Epochs per run", epochs)),
