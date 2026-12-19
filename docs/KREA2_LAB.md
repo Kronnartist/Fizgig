@@ -80,6 +80,41 @@ Both schedules reuse matching measurements on resume. **Refresh results** shows 
 
 Reports live under `<output>/krea2_lab/<run>/report.json`, alongside the RAW images and paired PNGs. They contain prompts, reference filenames and measured settings. They are separate from the training checkpoints. Remove this folder separately when clearing an experiment.
 
+## Auto Profiler for a Krea 2 person LoRA
+
+On **Profiler**, choose a Lab run under **Krea 2 Auto Profiler**. Check the three reference photos,
+trigger, epoch and load strength. Use **768 px** for a first pass or **1024 px** to test at higher
+resolution. Choose **Start Auto Profiler** for a saved run or **Queue after training** while it trains.
+Keep Fizgig open. The queue is local to that app session and waits for a successful finish, including
+any scheduled strength calibration. A pause, stop or failure cancels the automatic start. The original
+checkpoints and training settings stay in place.
+
+**Live previews** shows the six most recent renders and an estimated time remaining. The page refreshes
+every four seconds. After completion, **Compare results** opens the report in the same location. The
+report contains generated face previews. Keep it private if you share a machine.
+
+The profiler selects the calibrated Turbo winner from the latest Lab prompt recipe when available.
+Otherwise it uses the best available Turbo face score at 1.00 on that recipe. Three original photos,
+one person, a named trigger and a configured Turbo workbench are required. The Studio sampling model
+can differ from the training preview model. Compare scores within the same report.
+
+- The opening portrait uses seed 1234, with and without the trigger. It tests the complete LoRA, the
+  base, each group alone and each group removed. Changes in resemblance without the trigger estimate
+  identity bleed. The search screens up to five combinations of block multipliers.
+- Up to three candidates are saved temporarily, reloaded with neutral sliders and compared to the
+  original on a waist-up and a candid prompt, each with seeds 5678 and 9012. This takes up to 82
+  renders for nine groups. Incomplete face measurements disqualify a candidate.
+- Both mean and worst-view likeness must hold, and average bleed must stay level or fall. A drop in
+  likeness or increase in bleed over 0.02 on any paired test fails. A passing candidate needs at
+  least 0.005 mean likeness gain or 0.01 mean bleed reduction. These are practical heuristics.
+  Check the images for facial detail, expression, prompt following and artifacts.
+
+Distinct winning files go under **AutoProfiler** beside the checkpoints. Identity Max prioritizes
+average likeness, Balanced includes the weakest view and bleed, and Low Bleed prioritizes the drop
+in unprompted resemblance. A single file can win multiple categories. Use the reported global
+strength on the exported copy. The file already contains the block multipliers. If nothing passes,
+keep the original. The report and JSON measurements are still saved in the profiles folder.
+
 ## Comparing ranks, learning rates and blocks
 
 Start with a fresh standard LoRA. In **Model Area to Train**, Full Model includes all 28 transformer blocks, four text-fusion blocks and the input/output group. All image blocks isolates blocks 0–27. Early + middle uses 0–17 and Middle + late uses 10–27. Custom lets you pick individual groups. These are experimental comparisons. No block group is assumed to maximize likeness.

@@ -2278,6 +2278,14 @@ img.see-through { background: repeating-conic-gradient(var(--pic-text) 0 25%,
 #pfPhotos img { width: 56px; height: 56px; object-fit: cover; display: block; }
 #pfPhotos button { position: absolute; top: 0; right: 0; padding: 0 4px; font-size: 9pt; }
 #pfLog { max-height: 360px; overflow: auto; white-space: pre-wrap; }
+#pfAuto [hidden] {display:none}
+#pfAuto .card-content {display:grid; gap:12px}
+.pf-auto-line, .pf-auto-line label {display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; min-width:0}
+.pf-auto-line select {max-width:100%}
+#pfAutoPick, #pfAutoResult {overflow-wrap:anywhere}
+#pfAutoPick img {width:48px; height:48px; object-fit:cover; border-radius:6px}
+#pfAutoResult code {display:block; margin-top:6px; user-select:all; white-space:normal}
+#pfAutoResult:empty {display:none}
 #pfRender.off { opacity: 0.45; pointer-events: none; }
 
 /* LoRA Royale */

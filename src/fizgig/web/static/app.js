@@ -5056,7 +5056,67 @@ async function profilerOpen() {
     pfPhotosDraw(); pfModeChanged();
   }
   renderChoiceRefresh();
+  if ($("pfAuto")) pfAutoSources();
   profilerPoll();
+}
+
+function pfAutoPick() {
+  const row = S.pf.runs?.find(r => r.id === $("pfAutoSource").value);
+  const view = $("pfAutoPick");
+  view.replaceChildren();
+  $("pfAutoStart").disabled = S.pf.busy || !row || !!row.error;
+  $("pfAutoStart").textContent = row?.state === "running" ? "Queue after training" : "Start Auto Profiler";
+  $("pfAutoBadge").textContent = row?.state || "";
+  if (!row || row.error) {
+    view.textContent = row?.error || "Enable identity scoring or calibration on a Krea 2 run to use Auto Profiler.";
+    return;
+  }
+  if (row.state === "running") {
+    view.textContent = "The final pick is made after training and calibration. Keep Fizgig open while queued.";
+    return;
+  }
+  for (const path of row.photos) view.append(el("img", {src: "/api/thumb?path=" +
+    encodeURIComponent(path) + "&t=" + encodeURIComponent(TOKEN), alt: "Subject reference"}));
+  view.append(el("strong", {text: row.source + " · E" + row.epoch + " · " + row.strength.toFixed(2)}),
+    el("span", {class: "field-hint", text: row.file + " · Trigger " + row.trigger}));
+}
+
+async function pfAutoSources() {
+  const list = $("pfAutoSource"), prev = list.value;
+  try {
+    S.pf.runs = (await api("/api/profile/auto")).runs;
+    list.replaceChildren(...S.pf.runs.map(r => el("option", {value: r.id, text: r.name})));
+    if (S.pf.runs.some(r => r.id === prev)) list.value = prev;
+    pfAutoPick();
+  } catch (e) {
+    $("pfAutoStart").disabled = true;
+    $("pfAutoPick").textContent = "Restart Fizgig to load Auto Profiler. " + e.message;
+  }
+}
+
+function pfAutoStatus(st, busy) {
+  if (!$("pfAuto")) return;
+  S.pf.busy = busy;
+  const auto = st.result?.auto, status = $("pfAutoStatus");
+  for (const id of ["pfAutoSource", "pfAutoSize", "pfAutoRefresh"]) $(id).disabled = busy;
+  const row = S.pf.runs?.find(r => r.id === $("pfAutoSource").value);
+  $("pfAutoStart").disabled = busy || !row || !!row.error;
+  $("pfAutoStop").hidden = !busy;
+  $("pfAutoStop").textContent = st.state === "waiting" ? "Cancel queue" : "Stop profile";
+  status.textContent = busy ? st.text : st.state === "failed" ? "Profile failed. See the log below." :
+    auto ? "Finished · " + auto.renders + " images" : "";
+  const link = $("pfAutoReport");
+  const path = auto ? st.result.report : busy && st.output;
+  link.hidden = !path;
+  link.textContent = auto ? "Compare results" : "Live previews";
+  if (path) link.href = "/api/profile/report?path=" + encodeURIComponent(path) + "&t=" + encodeURIComponent(TOKEN);
+  const result = $("pfAutoResult");
+  result.replaceChildren();
+  if (!auto) return;
+  result.append(el("strong", {text: "Epoch " + auto.epoch + " · Load at " + auto.strength.toFixed(2)}));
+  if (auto.reason) result.append(el("p", {text: auto.reason}));
+  for (const item of auto.exports) result.append(el("code", {text: item.roles.join(" / ") + " → " + item.path}));
+  if (row?.state === "running") pfAutoSources();
 }
 
 function pfModeChanged() { $("pfRender").classList.toggle("off", pfMode() === "weights"); pfRemember(); }
@@ -5097,9 +5157,10 @@ async function profilerPoll() {
   clearTimeout(S.pf.poll);
   let st;
   try { st = await api("/api/profile/status"); } catch (e) { return; }
-  const running = st.state === "running";
+  const running = st.state === "running" || st.state === "waiting";
+  pfAutoStatus(st, running);
   $("pfRun").disabled = running; $("pfStop").disabled = !running;
-  $("pfBadge").textContent = {running: "Running", done: "Done", failed: "Failed", stopped: "Stopped"}[st.state] || "";
+  $("pfBadge").textContent = {waiting: "Queued", running: "Running", done: "Done", failed: "Failed", stopped: "Stopped"}[st.state] || "";
   $("pfBadge").dataset.state = running ? "running" : st.state === "done" ? "completed" : st.state === "idle" ? "idle" : "failed";
   const p = st.progress;
   $("pfBar").style.width = running ? (p && p[1] ? `${Math.round(100 * p[0] / p[1])}%` : "100%") : st.state === "done" ? "100%" : "0";
@@ -5119,6 +5180,21 @@ async function profilerPoll() {
 }
 
 function wireProfiler() {
+  if ($("pfAuto")) {
+    $("pfAutoSource").onchange = pfAutoPick;
+    $("pfAutoRefresh").onclick = pfAutoSources;
+    $("pfAutoStart").onclick = async () => {
+      $("pfAutoStart").disabled = true;
+      try {
+        await api("/api/profile/auto", {id: $("pfAutoSource").value, size: Number($("pfAutoSize").value)});
+        await profilerPoll();
+      } catch (e) {
+        $("pfAutoStatus").textContent = e.message;
+        $("pfAutoStart").disabled = false;
+      }
+    };
+    $("pfAutoStop").onclick = () => api("/api/profile/stop", {}).then(profilerPoll);
+  }
   document.querySelectorAll('input[name="pfMode"]').forEach((r) => r.addEventListener("change", pfModeChanged));
   for (const id of ["pfFamily", "pfSize", "pfPrompt", "pfClass"]) $(id).addEventListener("change", pfRemember);
   $("pfFamily").addEventListener("change", renderChoiceRefresh);

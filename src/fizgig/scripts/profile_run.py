@@ -3,7 +3,7 @@ Quick / Thorough the measured profile: the LoRA rendered whole, off, and with ea
 workbench engine as Studio (families/block_profile.py), with likeness and bleed from three subject photos when given.
 
 Usage: python -m fizgig.scripts.profile_run <job.json>
-The job: {family, lora, mode ("weights" | "quick" | "thorough"), prompt, class_prompt, baselines [3 paths], size,
+The job: {family, lora, mode ("weights" | "quick" | "thorough" | "auto"), prompt, class_prompt, baselines [3 paths], size,
 plan (the engine's load arguments, fizgig.web.studio.plan's), settings (Samples-tab preview settings or null),
 profiles_dir}. Progress leaves as "@@P {json}" lines, the end as "@@DONE {json}" (report, sidecar, summary lines)
 or "@@FAIL {json}".
@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import sys
+import tempfile
 import time
 import traceback
 
@@ -58,12 +59,23 @@ def main(job_path):
     os.makedirs(job["profiles_dir"], exist_ok=True)
     stem = os.path.splitext(os.path.basename(lora))[0]
     report = os.path.join(job["profiles_dir"], f"{stem}_{desc.lora_name_suffix}_profile.html")
+    auto = None
+    if mode == "auto":
+        if desc.key != "krea2":
+            raise ValueError("Auto profiling requires a Krea 2 LoRA.")
+        # A new report per run preserves previous measurements and the original manual profile.
+        fd, report = tempfile.mkstemp(prefix=f"{stem}_auto_", suffix=".html", dir=job["profiles_dir"])
+        os.close(fd)
+        from fizgig.krea2.auto_profile import LiveReport
+        live = LiveReport(report, job)
+        live.update("Reading weights and loading Krea 2")
+        out("P", live_report=report)
     out("P", text="Reading the LoRA's weights…")
-    stats = weight_stats(desc, lora)
-    labels = {b.id: b.label for g in desc.load_driver().block_map() for b in g.blocks}
     abl, log = None, []
     eng = None
     try:
+        stats = weight_stats(desc, lora)
+        labels = {b.id: b.label for g in desc.load_driver().block_map() for b in g.blocks}
         if mode != "weights":
             plan = dict(job["plan"])
             if plan.pop("use_checkpoint_sampling", False):
@@ -79,35 +91,60 @@ def main(job_path):
                 eng.preview_settings = job["settings"]
             eng.ensure_pipeline(**plan)
             eng.load_primary(lora)
-            embed, base_embs = None, []
-            if job.get("baselines"):
-                embed_path, embed_pil, embed_label = _embedder(job["baselines"])
-                base_embs = [embed_path(p) for p in job["baselines"]]
-                if any(e is None for e in base_embs):
-                    log.append("No face found in one of the subject photos - likeness and bleed scores are off for "
-                               "this run.")
-                    base_embs = []
-                else:
-                    embed = embed_pil
-            conds = dict((c, l) for c, l, _ in conditions(eng, mode == "thorough"))
-            t0 = time.time()
+            if mode == "auto":
+                from fizgig.krea2.auto_profile import optimize
+                t0 = time.time()
 
-            def prog(done, total, kind, cond):
-                el = time.time() - t0
-                eta = el / done * (total - done) if done else 0
-                bc = " (bleed check)" if kind == "class" else ""
-                out("P", done=done, total=total, text=f"Rendering {done}/{total}: {conds.get(cond, cond)}{bc} · about "
-                                                     f"{int(eta // 60)}m {int(eta % 60)}s left")
-            per_block = mode == "thorough"
-            log.append(f"{len(seeds)} seed(s), {size}x{size}: "
-                       f"{renders_needed(eng, len(seeds), bool(class_prompt), per_block)} renders.")
-            logging.info(log[-1])
-            out("P", text=log[-1])
-            abl = run_ablation(eng, prompt=prompt, class_prompt=class_prompt, seeds=seeds, width=size, height=size,
-                               embed=embed, baselines=base_embs, per_block=per_block, on_progress=prog)
-            if embed is not None and isinstance(abl, dict):
-                abl["embedder"] = embed_label          # the report names the embedder its likeness comes from
-        html, sidecar = write_report(desc, lora, stats, abl, report, labels)
+                def auto_progress(done, total, stage):
+                    eta = (time.time() - t0) * (total - done) / done
+                    message = f"{stage} | {done}/{total} | about {int(eta // 60)}m {int(eta % 60)}s left"
+                    live.update(message, done, total)
+                    out("P", done=done, total=total, text=message)
+
+                out("P", text="Checking references and preparing the prompt pairs...")
+                live.update("Checking the three references and encoding prompts")
+                with torch.no_grad():
+                    abl, auto = optimize(eng, job, auto_progress, live.preview)
+                log.append(f"Auto Profiler | epoch {auto['epoch']} | load strength {auto['strength']:.2f} | "
+                           f"{auto['renders']} renders")
+                if auto.get("reason"):
+                    log.append(auto["reason"])
+                for item in auto["exports"]:
+                    log.append(" / ".join(item["roles"]) + " -> " + item["path"])
+            else:
+                embed, base_embs = None, []
+                if job.get("baselines"):
+                    embed_path, embed_pil, embed_label = _embedder(job["baselines"])
+                    base_embs = [embed_path(p) for p in job["baselines"]]
+                    if any(e is None for e in base_embs):
+                        log.append("No face found in one of the subject photos - likeness and bleed scores are off for "
+                                   "this run.")
+                        base_embs = []
+                    else:
+                        embed = embed_pil
+                conds = dict((c, l) for c, l, _ in conditions(eng, mode == "thorough"))
+                t0 = time.time()
+
+                def prog(done, total, kind, cond):
+                    el = time.time() - t0
+                    eta = el / done * (total - done) if done else 0
+                    bc = " (bleed check)" if kind == "class" else ""
+                    out("P", done=done, total=total, text=f"Rendering {done}/{total}: {conds.get(cond, cond)}{bc} · about "
+                                                         f"{int(eta // 60)}m {int(eta % 60)}s left")
+                per_block = mode == "thorough"
+                log.append(f"{len(seeds)} seed(s), {size}x{size}: "
+                           f"{renders_needed(eng, len(seeds), bool(class_prompt), per_block)} renders.")
+                logging.info(log[-1])
+                out("P", text=log[-1])
+                abl = run_ablation(eng, prompt=prompt, class_prompt=class_prompt, seeds=seeds, width=size, height=size,
+                                   embed=embed, baselines=base_embs, per_block=per_block, on_progress=prog)
+                if embed is not None and isinstance(abl, dict):
+                    abl["embedder"] = embed_label          # the report names the embedder its likeness comes from
+        html, sidecar = write_report(desc, lora, stats, abl, report, labels, auto=auto)
+    except BaseException:
+        if mode == "auto":
+            live.update("Profile interrupted. See the Profiler log.", stopped=True)
+        raise
     finally:
         if eng is not None:
             try:
@@ -137,7 +174,8 @@ def main(job_path):
             if cls.get(w, {}).get("score") is not None:
                 parts.append(f"gives {100 * max(cls[w]['score'], 0):.0f}% of the bleed")
             lines.append(f"  {l}: {', '.join(parts)}. {vd[w][1]}.")
-    out("DONE", report=html, sidecar=sidecar, lines=lines)
+    out("DONE", report=html, sidecar=sidecar, lines=lines,
+        auto={k: auto.get(k) for k in ("epoch", "strength", "renders", "exports", "reason")} if auto else None)
 
 
 if __name__ == "__main__":

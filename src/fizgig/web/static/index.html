@@ -1313,6 +1313,27 @@
             <p>See what a LoRA actually does: how much each block changes the picture, which carry the likeness (a person
               LoRA) and which cause bleed, and how much rank it really uses. Studio shows every report inline when it loads the same LoRA.</p>
           </div>
+          <div id="pfAuto" class="section-card accent-card">
+            <div class="card-title">Krea 2 Auto Profiler <span class="run-badge" id="pfAutoBadge"></span></div>
+            <div class="card-content">
+              <div class="pf-auto-line">
+                <label>Lab run <select id="pfAutoSource" aria-label="Krea 2 Lab run"></select></label>
+                <button id="pfAutoRefresh" class="btn btn-sm">Refresh</button>
+                <label>Size <select id="pfAutoSize"><option value="768">768 px</option><option value="1024">1024 px</option></select></label>
+              </div>
+              <div id="pfAutoPick" class="pf-auto-line"></div>
+              <div class="field-hint">Tests block groups with and without the trigger. Checks up to three mixes on
+                fresh seeds using your Turbo workbench settings. Up to 82 images for a standard Krea 2 LoRA.
+                Passing files go into AutoProfiler beside your checkpoints. The original stays intact.</div>
+              <div class="pf-auto-line">
+                <button id="pfAutoStart" class="btn btn-primary" disabled>Start Auto Profiler</button>
+                <button id="pfAutoStop" class="btn" hidden>Cancel</button>
+                <a id="pfAutoReport" class="btn" target="_blank" rel="noopener" hidden>Compare results</a>
+                <span id="pfAutoStatus" class="field-hint" aria-live="polite"></span>
+              </div>
+              <div id="pfAutoResult"></div>
+            </div>
+          </div>
           <div class="section-card">
             <div class="card-title">LoRA File</div>
             <div class="card-content">

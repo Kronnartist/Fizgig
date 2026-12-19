@@ -789,6 +789,63 @@ def _studio_queue_busy():
     return ""
 
 
+def _auto_profile(run_id, size):
+    """Only a selected Krea 2 run. The worker can start once training and calibration exit."""
+    from fizgig.web import auto_profile, tools
+
+    def lookup():
+        records = history.runs()
+        rec = next((r for r in records if r.get("id") == run_id), None)
+        if not rec or rec.get("family") != "krea2":
+            raise ValueError("Select an existing Krea 2 run.")
+        newest = next(r for r in records if r.get("family") == "krea2" and
+                      history._same_run(r, rec["lora"], rec["output_dir"]))
+        if newest["id"] != run_id:
+            raise ValueError("Another run now owns this output. Refresh and choose that run.")
+        return rec
+
+    initial = lookup()
+    if size not in (768, 1024):
+        raise ValueError("Use 768 or 1024 pixels.")
+    waiting_for_run = initial.get("result") == "running"
+    if waiting_for_run:
+        with _lock:
+            if _run.get("history_id") != run_id:
+                raise ValueError("Queue this profile in the app running the training job.")
+    else:
+        auto_profile.prepare(initial, size)
+
+    def dispatch(ticket):
+        with _claim:  # serialize with Start, Continue, and the training queue
+            rec = lookup()
+            if rec.get("result") == "running":
+                return "Waiting for training and calibration to finish."
+            if waiting_for_run and rec.get("result") != "finished":
+                raise ValueError("Training did not finish. Select a saved checkpoint after reviewing the run.")
+            why = _studio_queue_busy()
+            if why or studio.generating() or studio.status().get("frank_saving"):
+                return why or "Waiting for Studio to finish."
+            job = auto_profile.prepare(rec, size)
+            desc = get_family("krea2")
+            prefs = load_prefs()
+            plan, settings, _, problems = studio.plan(desc, prefs, pref_path, fast=True, samples=_studio_samples(desc))
+            if problems:
+                raise ValueError(" ".join(problems))
+            if not (plan.get("use_checkpoint_sampling") or plan.get("speed_lora_path")):
+                raise ValueError("Set the Krea 2 Turbo checkpoint or Turbo LoRA in Preferences.")
+            job.update(plan=plan, settings=settings,
+                       profiles_dir=pref_path(prefs, "profiles_dir") or user_file("profiles"))
+            if ticket.is_set():
+                return
+            if studio.generating() or studio.status().get("frank_saving"):
+                return "Waiting for Studio to finish."
+            studio.stop_worker()
+            captions.unload()
+            tools.run_profile(job, ticket=ticket)
+
+    tools.queue_profile(initial["lora"], dispatch)
+
+
 def _gpu_training():
     """A training run is using the GPU: Repair Studio waits for it."""
     with _lock:
@@ -4026,6 +4083,9 @@ class Handler(BaseHTTPRequestHandler):
             L = studio.layout(desc, load_prefs(), pref_path, samples=sm)
             return self.json({k: L.get(k) for k in ("key", "render_choice", "follow_ck", "follow_look", "follow_turbo",
                                                      "follow_steps", "follow_cfg", "follows_samples")})
+        if path == "/api/profile/auto":
+            from fizgig.web import auto_profile
+            return self.json({"runs": auto_profile.sources(history.runs())})
         if path == "/api/profile/info":             # Profiler: the models that offer it
             from fizgig.web import tools
             return self.json({"families": [{"key": d.key, "name": d.display_name} for d in tools.families("profiler")]})
@@ -5873,12 +5933,19 @@ class Handler(BaseHTTPRequestHandler):
                 i = int(b.get("i") or 0)
                 label, lpath, _png = rendered[max(0, min(i, len(rendered) - 1))]
                 return self.json({"path": royale.promote(lpath, label, run, folder, str(b.get("name") or ""))})
+            if path == "/api/profile/auto":
+                _auto_profile(str(b.get("id") or ""), int(b.get("size") or 768))
+                return self.json({"ok": True})
             if path == "/api/profile/run":
                 from fizgig.web import tools
+                if tools.status("profile")["state"] in ("running", "waiting"):
+                    raise ValueError("A profile is already running or waiting. Stop it first.")
                 desc = next((d for d in tools.families("profiler") if d.key == b.get("family")), None)
                 if desc is None:
                     raise ValueError("Pick a model first.")
                 mode = str(b.get("mode") or "quick")
+                if mode not in ("weights", "quick", "thorough"):
+                    raise ValueError("Select a supported profiling mode.")
                 prefs = load_prefs()
                 job = {"family": desc.key, "lora": str(b.get("lora") or "").strip(), "mode": mode,
                        "prompt": str(b.get("prompt") or ""), "class_prompt": str(b.get("class_prompt") or ""),
@@ -5905,7 +5972,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json({"ok": True})
             if path == "/api/profile/stop":
                 from fizgig.web import tools
-                return self.json({"ok": tools.stop("profile")})
+                with _claim:
+                    stopped = tools.stop("profile")
+                return self.json({"ok": stopped})
             if path == "/api/extract/finetune":     # From a fine-tune: the LoRA a full fine-tune amounts to
                 from fizgig.web import tools
                 if _gpu_training():

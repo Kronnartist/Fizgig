@@ -153,7 +153,7 @@ def renders_needed(engine, n_seeds, with_class, per_block=False):
 
 
 def run_ablation(engine, *, prompt, class_prompt="", seeds=(1,), width=768, height=768, embed=None, baselines=(),
-                 per_block=False, on_progress=None):
+                 per_block=False, on_progress=None, strength=1.0, on_preview=None):
     """Render the primary (already loaded on `engine`) under every condition, on every seed, for the trigger prompt
     and (if given) the class prompt. embed(PIL) -> unit face embedding or None; baselines: unit embeddings of the
     subject. Raises the engine's RenderCancelled when request_cancel() is called."""
@@ -174,6 +174,7 @@ def run_ablation(engine, *, prompt, class_prompt="", seeds=(1,), width=768, heig
            "seeds": list(seeds), "size": [width, height], "prompt": prompt, "class_prompt": class_prompt,
            "thumbs": {}, "pics": {}, "scores": {}, "photos": base is not None}
     state = engine.default_state(width, height)
+    state.primary_scale = strength
     # exact attention for a measurement: comfy-kitchen's INT8 kernel (~1.6% per call) would ride on every score
     _i8a_was = getattr(engine, "int8_attention", False)
     engine.int8_attention = False
@@ -191,6 +192,8 @@ def run_ablation(engine, *, prompt, class_prompt="", seeds=(1,), width=768, heig
                     res["scores"][kind].setdefault(cid, []).append(_score(img))
                     if si == 0:
                         res["thumbs"][kind][cid] = _thumb(img)
+                    if on_preview:
+                        on_preview(kind, _label, res["thumbs"][kind][cid] if si == 0 else _thumb(img))
                     done += 1
                     if on_progress:
                         on_progress(done, total, kind, cid)
@@ -332,7 +335,7 @@ def _img(b64):
     return f'<img src="data:image/jpeg;base64,{b64}">' if b64 else ""
 
 
-def write_report(desc, lora_path, stats, abl, output_html, labels):
+def write_report(desc, lora_path, stats, abl, output_html, labels, *, auto=None):
     """HTML report + Repair Studio sidecar. abl may be None (weights only)."""
     from fizgig.utils.lora_files import compute_lora_hash
     name = os.path.basename(lora_path)
@@ -341,6 +344,9 @@ def write_report(desc, lora_path, stats, abl, output_html, labels):
     order = [b.id for g in desc.load_driver().block_map() for b in g.blocks]
     pos = lambda b: order.index(b) if b in order else 10 ** 6
     parts = []
+    if auto:
+        from fizgig.krea2.auto_profile import report_html
+        parts.append(report_html(auto))
 
     rf = stats["rank_for"]
     kpis = [("Rank in the file", str(stats["max_rank"])), ("Rank holding 95%", str(rf[0.95])),
@@ -544,6 +550,8 @@ def write_report(desc, lora_path, stats, abl, output_html, labels):
                            "left_out": {k: abl["lost"][k].get("drop:" + w) for k in abl["lost"]}}
                           for w, l, bs in abl["windows"]]
         data["gain"] = abl["gain"]
+    if auto:
+        data["auto_profile"] = {k: v for k, v in auto.items() if k != "thumbs"}
     sidecar = output_html.rsplit(".", 1)[0] + ".json"
     with open(sidecar, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)

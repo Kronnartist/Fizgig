@@ -50,9 +50,11 @@ def free_name(path):
     return f"{stem}_{n}{ext}"
 
 
-def _start(kind, cmd, first_line, output=""):
+def _start(kind, cmd, first_line, output="", ticket=None, cleanup=None):
     with _lock:
-        if _J[kind]["state"] == "running":
+        if ticket is not None and (_J[kind].get("ticket") is not ticket or ticket.is_set()):
+            raise ValueError("Auto Profiler cancelled.")
+        if _J[kind]["state"] == "running" or (_J[kind]["state"] == "waiting" and ticket is None):
             raise ValueError(f"A {'profile' if kind == 'profile' else 'extraction'} is running - wait for it to finish.")
     from fizgig.web.server import gpu_env
     env = gpu_env(dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1",           # the Preferences GPU
@@ -63,7 +65,7 @@ def _start(kind, cmd, first_line, output=""):
     with _lock:
         _J[kind] = {**_job(), "state": "running", "log": [first_line], "output": output, "proc": proc,
                     "started": time.time()}
-    threading.Thread(target=_follow, args=(kind, proc), daemon=True).start()
+    threading.Thread(target=_follow, args=(kind, proc, cleanup), daemon=True).start()
 
 
 def _line(kind, line):
@@ -83,6 +85,8 @@ def _line(kind, line):
             j["output"] = j["output"] or d
             return
         if tag == "P":
+            if d.get("live_report"):
+                j["output"] = d["live_report"]
             j["text"] = d.get("text", j["text"])
             if d.get("total"):
                 j["progress"] = [d.get("done", 0), d["total"]]
@@ -95,7 +99,7 @@ def _line(kind, line):
     j["log"] = (j["log"] + [line])[-400:]
 
 
-def _follow(kind, proc):
+def _follow(kind, proc, cleanup=None):
     buf = b""
     while True:
         ch = proc.stdout.read(1)
@@ -110,6 +114,8 @@ def _follow(kind, proc):
         else:
             buf += ch
     code = proc.wait()
+    if cleanup:
+        cleanup()
     with _lock:
         j = _J[kind]
         if j["proc"] is not proc:
@@ -136,6 +142,10 @@ def holding_gpu():
 def stop(kind):
     with _lock:
         j = _J[kind]
+        if j["state"] == "waiting":
+            j["ticket"].set()
+            j.update(state="stopped", text="Cancelled.")
+            return True
         p = j["proc"]
         if p is None:
             return False
@@ -254,14 +264,48 @@ def _run_sample_prompt(lora, trig):
     return first, bare
 
 
-def run_profile(job):
+def queue_profile(name, dispatch):
+    """A one-shot wait. It never claims GPU memory or delays training while waiting."""
+    ticket = threading.Event()
+    with _lock:
+        if _J["profile"]["state"] in ("running", "waiting"):
+            raise ValueError("A profile is already running or waiting.")
+        job = _J["profile"] = {**_job(), "state": "waiting", "text": "Checking " + name, "ticket": ticket}
+
+    def wait():
+        try:
+            while not ticket.is_set():
+                reason = dispatch(ticket)
+                if not reason:
+                    return
+                with _lock:
+                    job["text"] = name + " | " + reason
+                ticket.wait(4)
+        except Exception as exc:
+            with _lock:
+                if not ticket.is_set():
+                    job.update(state="failed", error=str(exc), text="Auto Profiler could not start.")
+
+    threading.Thread(target=wait, daemon=True).start()
+
+
+def run_profile(job, ticket=None):
     lora = job.get("lora") or ""
     if not lora or not os.path.isfile(lora):
         raise ValueError("Choose a LoRA (that file isn't there).")
     if job.get("mode") != "weights" and not (job.get("prompt") or "").strip():
         raise ValueError("Enter a prompt (with the LoRA's trigger word, if it has one).")
-    fd, path = tempfile.mkstemp(prefix="fizgig_profile_", suffix=".json")
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(job, f)
-    _start("profile", [sys.executable, "-m", "fizgig.scripts.profile_run", path],
-           f"Profiling {os.path.basename(lora)} ({job.get('mode')})")
+    # Keep the staging directory in the parent so Stop cleans up even a killed GPU worker.
+    folder = os.path.dirname(os.path.abspath(lora)) if job.get("mode") == "auto" else None
+    scratch = tempfile.TemporaryDirectory(prefix=".fizgig-profile-", dir=folder, ignore_cleanup_errors=True)
+    try:
+        path = os.path.join(scratch.name, "job.json")
+        if folder:
+            job = dict(job, scratch=scratch.name)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(job, f)
+        _start("profile", [sys.executable, "-m", "fizgig.scripts.profile_run", path],
+               f"Profiling {os.path.basename(lora)} ({job.get('mode')})", ticket=ticket, cleanup=scratch.cleanup)
+    except Exception:
+        scratch.cleanup()
+        raise
