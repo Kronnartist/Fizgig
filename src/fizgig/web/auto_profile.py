@@ -134,7 +134,8 @@ SUITES = {
         "a smiling {subject} wearing a yellow coat in a snowy forest | a smiling {subject} wearing a black coat in a snowy forest",
         "a three-quarter portrait of a {subject} on a beach at sunset | a three-quarter portrait of a {subject} on a beach at noon",
         "a {subject} in a green jacket playing an acoustic guitar | a {subject} in a green jacket playing a violin",
-        "a side profile photograph of a {subject} in a quiet cafe | a front-facing photograph of a {subject} in a quiet cafe",
+        "a close-up side profile photograph of a {subject} alone in an empty cafe | "
+        "a close-up front-facing photograph of a {subject} alone in an empty cafe",
     ],
     "object": [
         "a {subject} on a red background | a {subject} on a blue background",

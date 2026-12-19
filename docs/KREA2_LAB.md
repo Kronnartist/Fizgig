@@ -233,6 +233,11 @@ expression, angle, framing, environment, light, action, accessories and artistic
 object and style sets have their own scenes. For an object or character, supply a short subject
 even when the custom prompts do not use the placeholder. The independent tests use that subject.
 
+V3 renders the original validation pairs before the block search. An unusable pair gets one
+matched retry. If that also fails, the report identifies the line and seed so you can edit the
+prompt before spending time on block trials. These measurements stay out of the search.
+The independent scenes are still rendered only after selection.
+
 Before the last round the profiler freezes up to three passing selections. **Balanced** favors
 prompt fit, identity, weak-view fidelity, alternative separation and limited unprompted resemblance.
 **Identity Max** favors likeness while preserving the prompt checks. **Creative** prioritizes

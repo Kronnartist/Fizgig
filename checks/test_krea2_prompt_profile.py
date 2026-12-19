@@ -103,7 +103,7 @@ class Engine:
         pass
 
     def encode(self, prompts, size):
-        assert len(prompts) == len(set(prompts)) and len(prompts) in (12, 20)
+        assert len(prompts) == len(set(prompts)) and len(prompts) in (12, 20, 28)
 
     def generate_preview(self, state, **kw):
         self.events.append(kw)
@@ -338,3 +338,22 @@ def test_resume_only_matching_job(options, tmp_path):
     assert len(engine.events) == data["renders"] - 5
     assert data["exports"]
     assert Journal(job).previous is None
+
+
+def test_v3_unscorable_control_stops_before_block_search(options, tmp_path):
+    job = v3_job(options, tmp_path)
+    engine = Engine(job["lora"])
+    scorer = Score("blocks")
+    stats = dict(blocks={k: dict(norm=1.) for k in engine.primary_block_ids})
+    def failed(image, scene):
+        row = scorer(image, scene)
+        if scene.get("reverse_of") == 2 and image.info["plain"]:
+            row["similarity"] = None
+        return row
+    failed.views = scorer.views
+    data = pp.optimize(engine, job, stats, lambda *args: None, None, failed, Judge())
+    assert data["retries"] == [dict(scene=2, seed=7919)]
+    assert data["renders"] == 10
+    assert not data["trials"] and not data["exports"] and not data["probes"]
+    assert "line 3, alternative without the trigger" in data["reason"]
+    assert "107919" in pp.report_html(data)

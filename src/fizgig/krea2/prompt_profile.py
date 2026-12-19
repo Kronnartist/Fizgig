@@ -440,6 +440,51 @@ def _search(engine, job, stats, progress, live, scorer, judge, data, runtime):
         data["reason"] = "Unscorable search scene. Check the first two prompts and references."
         return data
 
+    original, thumbs["Original"] = [], []
+
+    def read_controls():
+        # V3 checks that the original is scorable before spending time on block search.
+        # Only the two search prompts guide directions and selection. The audit remains separate.
+        nonlocal total
+        # If either direction has an invalid face, retry the whole group so both directions keep one seed.
+        reverse = {s["reverse_of"]: i for i, s in enumerate(scenes) if "reverse_of" in s}
+        for i, seed in validation:
+            if "reverse_of" in scenes[i]:
+                continue
+            group = [i, reverse[i]] if i in reverse else [i]
+            for attempt in range(2):
+                s = state(scale, {})
+                images = []
+                tasks = [(j, seed, plain) for j in group for plain in (False, True)]
+                rows = render_group(s, tasks, "Checking original", images, True)
+                if all(row["valid"] for row in rows):
+                    break
+                if attempt == 0:
+                    data.setdefault("retries", []).append(dict(scene=i, seed=seed))
+                    seed += 100000
+                    total += len(rows)
+            original.extend(rows)
+            thumbs["Original"].extend(images)
+            if runtime.active and any(not row["valid"] for row in rows):
+                break
+        data["original"] = original
+        data["baseline"] = summary(original)
+        if data["baseline"] is not None:
+            return True
+        failed = next(row for row in original if not row["valid"])
+        scene = scenes[failed["scene"]]
+        line = scene.get("reverse_of", failed["scene"]) + 1
+        direction = "alternative" if "reverse_of" in scene else "prompt"
+        detail = "without" if failed["plain"] else "with"
+        help_text = ("Try a closer view of one person with a clearly visible face."
+                     if spec["kind"] == "person" else "Try a clearer description of the scene.")
+        data["reason"] = (f'Unscorable original after retry on line {line}, {direction} {detail} the trigger '
+                          f'(seed {failed["seed"]}). {help_text} No files exported.')
+        return False
+
+    if runtime.active and not read_controls():
+        return data
+
     for name, blocks in groups:
         weights = normalize(dict.fromkeys(blocks, .75), norms)
         images = []
@@ -484,30 +529,9 @@ def _search(engine, job, stats, progress, live, scorer, judge, data, runtime):
         data["reason"] = "No complete screen. Keep the original."
         return data
     total = data["renders"] + (2 * len(validation) + audit_cost) * (1 + len(chosen))
-    original, thumbs["Original"] = [], []
-    # If either direction has an invalid face, retry the whole group so both directions keep one seed.
-    reverse = {s["reverse_of"]: i for i, s in enumerate(scenes) if "reverse_of" in s}
-    for i, seed in validation:
-        if "reverse_of" in scenes[i]:
-            continue
-        group = [i, reverse[i]] if i in reverse else [i]
-        for attempt in range(2):
-            s = state(scale, {})
-            images = []
-            tasks = [(j, seed, plain) for j in group for plain in (False, True)]
-            rows = render_group(s, tasks, "Checking original", images, True)
-            if all(row["valid"] for row in rows):
-                break
-            if attempt == 0:
-                data.setdefault("retries", []).append(dict(scene=i, seed=seed))
-                seed += 100000
-                total += len(rows)
-        original.extend(rows)
-        thumbs["Original"].extend(images)
-    data["original"] = original
-    data["baseline"] = summary(original)
-    if data["baseline"] is None:
-        data["reason"] = "A validation pair could not be scored after retry. No files exported."
+    if runtime.active:
+        total -= len(original)
+    elif not read_controls():
         return data
 
     source = Path(job["lora"])
@@ -655,7 +679,7 @@ def report_html(data):
                              f'<br>{escape(r["view"])}{" *" if r["background"] else ""}</div>')
             parts.append('</div></details>')
     parts.append('<details><summary>Search results and block settings</summary>')
-    if data.get("screen"):
+    if data.get("screen") and data["probes"]:
         parts.append('<p>Each probe lowers one group to 75% before matching the original update magnitude. '
                      'Positive changes below mean reducing that group helped on the two search prompts.</p>'
                      '<table><tr><th>Group</th><th>Prompt change</th><th>Reference change</th></tr>')
