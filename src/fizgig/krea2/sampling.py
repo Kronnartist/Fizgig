@@ -73,6 +73,11 @@ def gather_valid_text(txt, mask):
     return out, newmask
 
 
+def patch_tokens(img, patch):
+    """Pack pixels in DiT order without allocating positions or a validity mask for loss targets."""
+    return rearrange(img, "b c (h ph) (w pw) -> b (h w) (c ph pw)", ph=patch, pw=patch)
+
+
 def patchify_block(img, patch, frame=0.0):
     """One image block -> (tokens, pos, mask), positions on the 3-axis RoPE grid.
 
@@ -88,7 +93,7 @@ def patchify_block(img, patch, frame=0.0):
     imgids[..., 2] = torch.arange(w_, device=img.device)[None, :]
     imgpos = repeat(imgids, "h w three -> b (h w) three", b=b, three=3)
     imgmask = torch.ones(b, h_ * w_, device=img.device, dtype=torch.bool)
-    tokens = rearrange(img, "b c (h ph) (w pw) -> b (h w) (c ph pw)", ph=patch, pw=patch)
+    tokens = patch_tokens(img, patch)
     return tokens, imgpos, imgmask
 
 
@@ -264,6 +269,9 @@ def sample(
             else:
                 v = cond
             img = img + (tprev - tcurr) * v
+
+    if should_abort is not None and should_abort():
+        raise SampleAborted()
 
     # Unpatchify back to a latent (add the VAE frame axis) and decode to pixels.
     img = rearrange(

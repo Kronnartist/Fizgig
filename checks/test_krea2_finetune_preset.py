@@ -37,6 +37,21 @@ class Krea2FineTunePreset(unittest.TestCase):
         self.assertEqual(plan.problems, [])
         return _flags(plan.stages[-1].cmd)
 
+    def test_lokr_preset_launches_with_recommended_rate(self):
+        desc = get("krea2")
+        preset = next(p for name, p in desc.presets if "LoKR" in name)
+        rows = {r["key"]: r.get("default") for s in form.form(desc)["sections"] for r in s["rows"] if r}
+        base = {**form.DEFAULTS, **{k: d for k, d in rows.items() if d is not None}}
+        values = form.apply_preset(desc, form.apply_preset(desc, base, desc.presets[0][1]), preset)
+        with tempfile.TemporaryDirectory() as tmp:
+            flags = self._cmd(desc, values, tmp)
+        self.assertEqual(flags["--network_type"], "lokr")
+        self.assertEqual(flags["--lokr_factor"], "8")
+        self.assertEqual(float(flags["--learning_rate"]), 5e-5)
+        self.assertNotIn("--adaptive_lr", flags)
+        self.assertEqual(float(values["ADAPTIVE_LR_MIN"]), 5e-5)
+        self.assertEqual(float(values["ADAPTIVE_LR_MAX"]), 1e-4)
+
     def test_preset_is_the_measured_fine_tune(self):
         desc = get("krea2")
         name, preset = next(p for p in desc.presets if "Fine-tune" in p[0])

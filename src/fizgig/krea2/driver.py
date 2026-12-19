@@ -263,21 +263,21 @@ class Krea2Driver(FamilyDriver):
         dtype order. training_loss draws noise and t; tests call this directly to compare with the original. per:
         each picture's own loss, (B,) (training_loss_batch). keep (Background kept): the image tokens that run; the
         loss is over those, under their own mask weights."""
-        from fizgig.krea2.sampling import patchify_block
+        from fizgig.krea2.sampling import patch_tokens
         patch = dit.config.patch
         latent = latents.to(dtype=DTYPE)
         noise = noise.to(device=latent.device, dtype=DTYPE)
         t = t.to(latent.device)
         t_ = t.view(-1, 1, 1, 1).to(DTYPE)
         noised = (1.0 - t_) * latent + t_ * noise
-        target, _, _ = patchify_block(noise - latent, patch)
+        target = patch_tokens(noise - latent, patch)
         if keep is not None:
             target = target[:, keep]
         base = prior_base(prior, loss_mask, lambda: self._forward(dit, noised, t, cond, keep))
         pred = self._forward(dit, noised, t, cond, keep)
         w = None
         if diff_ref is not None and diff_weight > 0.0:
-            d, _, _ = patchify_block((latent - diff_ref.to(device=latent.device, dtype=DTYPE)).abs(), patch)
+            d = patch_tokens((latent - diff_ref.to(device=latent.device, dtype=DTYPE)).abs(), patch)
             d = d.float().mean(dim=-1)
             dm = d.mean(dim=1, keepdim=True)
             r = (d / dm.clamp_min(1e-8)).clamp(max=8.0)
@@ -286,7 +286,7 @@ class Krea2Driver(FamilyDriver):
             w = torch.where(dm > 1e-6, w, torch.ones_like(w))      # identical pair: uniform, never all-zero
         mw = None
         if loss_mask is not None:                                  # a token's weight: its patch's average
-            mw = patchify_block(loss_mask.to(latent.device).float(), patch)[0].mean(dim=-1)
+            mw = patch_tokens(loss_mask.to(latent.device).float(), patch).mean(dim=-1)
             if keep is not None:
                 mw = mw[:, keep]
         if per:
@@ -341,9 +341,9 @@ class Krea2Driver(FamilyDriver):
 
     def map_target(self, latents, state):
         """The target in predict()'s layout (training maps): noise - x0, patchified as loss_at does."""
-        from fizgig.krea2.sampling import patchify_block
+        from fizgig.krea2.sampling import patch_tokens
         t = state["t"].float().view(-1, 1, 1, 1).to(latents.device)
-        return patchify_block((state["xt"].float() - latents.float()) / t, 2)[0]
+        return patch_tokens((state["xt"].float() - latents.float()) / t, 2)
 
     def predict(self, dit, state, cond):
         return self._forward(dit, state["xt"], state["t"], cond)
@@ -367,12 +367,16 @@ class Krea2Driver(FamilyDriver):
         shapes match as they are; blending the masks (as weights) fades in the tokens only one prompt has."""
         return [dict(c) for c in conds]
 
+    @staticmethod
+    def _seeded_noise(seed, width, height, device):
+        g = torch.Generator(device=device).manual_seed(int(seed))
+        return torch.randn(1, 16, height // 8, width // 8, device=device, dtype=DTYPE, generator=g)
+
     @torch.no_grad()
     def initial_noise(self, seed, width, height):
         width, height = self._grid(width, height)
         dev = "cuda" if torch.cuda.is_available() else "cpu"
-        g = torch.Generator(device=dev).manual_seed(int(seed))
-        return torch.randn(1, 16, height // 8, width // 8, device=dev, dtype=DTYPE, generator=g).float().cpu()
+        return self._seeded_noise(seed, width, height, dev).float().cpu()
 
     @torch.no_grad()
     @configured_generation
@@ -391,10 +395,21 @@ class Krea2Driver(FamilyDriver):
         guided = cfg > 1.0 and neg_cond is not None
         if guided:
             untxt, untxtmask = self._text(neg_cond, device)
-        x0 = (noise if noise is not None else self.initial_noise(seed, width, height)).to(device, DTYPE)
+        # Keep ordinary previews on the device. Only seed travel needs a CPU float copy.
+        if noise is None:
+            x0 = self._seeded_noise(seed, width, height, device)
+        else:
+            expected = (1, 16, height // 8, width // 8)
+            if tuple(noise.shape) != expected:
+                raise ValueError(f"Krea 2 noise shape {tuple(noise.shape)} does not match {expected} for {width}x{height}")
+            x0 = noise.to(device, DTYPE)
         img, pos, mask = prepare(x0, txt.shape[1], patch, txtmask)
         if guided:
-            _, unpos, unmask = prepare(x0, untxt.shape[1], patch, untxtmask)
+            # Both CFG passes share the image grid. All text positions are zero.
+            n = img.shape[1]
+            unpos = pos if untxt.shape[1] == txt.shape[1] else torch.cat(
+                (pos[:, :n], pos.new_zeros(pos.shape[0], untxt.shape[1], 3)), dim=1)
+            unmask = torch.cat((mask[:, :n], untxtmask), dim=1)
         x1, x2 = (256 // 16) ** 2, (1280 // 16) ** 2
         ts = list(sigmas) + [0.0] if sigmas is not None and len(sigmas) == steps else \
             timesteps(img.shape[1], steps, x1, x2, mu=opts.get("mu"))

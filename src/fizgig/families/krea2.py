@@ -208,6 +208,8 @@ KREA2 = FamilyDescription(
     presets=(
         ("✨ Krea 2 Ultra Fast (rank 8, adaptive LR)", _preset(8, adaptive=("2e-4", "4e-4"))),
         ("✨ Krea 2 Standard (rank 32, full model)", _preset(32, epochs=64)),
+        ("✨ Krea 2 LoKR (factor 8, 5e-5)", {**_preset(8, lr=5e-5), "NETWORK_TYPE": "LoKR (Kronecker)",
+                                            "LOKR_FACTOR": "8", "ADAPTIVE_LR_MIN": "5e-5", "ADAPTIVE_LR_MAX": "1e-4"}),
         # Style: CAME at a fixed 5e-5, the MOSS-Image Style recipe (Peter, 28 Nov 2026): the style by epoch 20 on a
         # papercut set; it was Muon with Adaptive LR 5e-5 to 2e-4
         ("✨ Krea 2 Style (rank 16, 5e-5)", {**_preset(16, lr=5e-5, epochs=64), "OPTIMIZER_TYPE": "came",
