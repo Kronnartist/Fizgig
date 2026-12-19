@@ -12,6 +12,7 @@ from PIL import Image, ImageOps
 from fizgig.dataset.masks import is_mask_file
 
 log = logging.getLogger(__name__)
+EXTRA_STRENGTHS = (0.50, 0.65, 0.80, 0.90, 1.20)
 PICTURES = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 
 
@@ -115,6 +116,9 @@ class Lab:
         self.disabled = False
         self.stop = False
         self.report = {"name": name, "settings": settings, "profile": [], "checks": []}
+        self._pending = None
+        if "calibrate" in self.flags:
+            self.report["calibration"] = {"status": "pending", "epochs": []}
         if start and self.path.exists():
             old = json.loads(self.path.read_text(encoding="utf8"))
             for key in ("profile", "checks"):
@@ -158,29 +162,89 @@ class Lab:
                 continue
             # A skipped measurement must break a decline streak, but the previous pick is still useful.
             modes[mode] = verdict(history) or {**verdict(successful), "declining": False}
-            points = [dict(epoch=r["epoch"], **point) for r in rows if r.get("signature") == signature
-                      for point in r.get("grid", {}).get(mode, []) if "balance" in point]
+            selected = self.report.get("calibration", {}).get("completed", [])
+            points = [dict(epoch=r["epoch"], **point) for r in rows
+                      if r.get("signature") == signature and r["epoch"] in selected
+                      for point in r.get("grid", {}).get(mode, []) if "face" in point]
             if points:
-                calibrated[mode] = max(points, key=lambda p: p["balance"])
+                calibrated[mode] = max(points, key=lambda p: (p["face"], p["clip"]))
         self.report.update(modes=modes, calibrated=calibrated,
                            divergent=len({m["best"] for m in modes.values()}) > 1)
         if "pair" in self.flags:
             # A mode still improving should never lose future checkpoints to the other one's early stop.
             self.report["declining"] = len(modes) == 2 and all(m["declining"] for m in modes.values())
 
-    def _calibrate(self, row, prompts, render):
-        """Test both modes on the union of new leaders, reusing the measured 1.0 samples."""
-        if not any(pick["best"] == row["epoch"] for pick in self.report["modes"].values()):
+    def finish(self, net):
+        """Run only after the final checkpoint and any requested resume state have been saved."""
+        if "calibrate" not in self.flags:
             return
-        extra = (0.50, 0.65, 0.80, 0.90, 1.20)
+        state = self.report["calibration"]
+        if not self._pending:
+            state.update(status="skipped", reason="No paired validation with a fixed recipe.")
+            self.write()
+            return
+        signature, prompts, render = self._pending
+        output = self.directory.parent.parent
+        candidates = []
+        for row in self.report["checks"]:
+            if row.get("signature") != signature:
+                continue
+            modes = row.get("modes", {})
+            if not all("face" in modes.get(mode, {}) for mode in ("raw", "turbo")):
+                continue
+            path = output / f"{self.report['name']}-{row['epoch']:06d}.safetensors"
+            if path.is_file():
+                face = mean(modes[m]["face"] for m in ("raw", "turbo"))
+                clip = mean(modes[m]["clip"] for m in ("raw", "turbo"))
+                candidates.append((face, clip, row, path))
+        picks = sorted(candidates, key=lambda c: (c[0], c[1]), reverse=True)[:3]
+        if not picks:
+            state.update(status="skipped", reason="No saved checkpoints scored in both modes for this recipe.")
+            self.write()
+            return
+
+        state.update(status="running", epochs=[row["epoch"] for _, _, row, _ in picks], completed=[])
+        log.info("[Krea 2 Lab] training saved. Post-training strength sweep for epochs %s", state["epochs"])
+        self.write()
+        for index, (_, _, row, path) in enumerate(picks, 1):
+            epoch = row["epoch"]
+            log.info("[Krea 2 Lab] calibration %d/%d: epoch %d", index, len(picks), epoch)
+            state.update(current=epoch)
+            self.write()
+            try:
+                # A resumed run can already have complete grids from an earlier finish.
+                if not all({p["strength"] for p in row.get("grid", {}).get(mode, []) if "face" in p}
+                           == {1., *EXTRA_STRENGTHS} for mode in ("raw", "turbo")):
+                    expected = len(net.trainable_modules())
+                    if not expected or net.load_trainable(str(path)) != expected:
+                        raise ValueError("Checkpoint does not match all trained layers")
+                    self._calibrate(row, prompts, render)
+                state["completed"].append(epoch)
+            except Exception as exc:
+                row["grid_errors"] = {"checkpoint": str(exc)[:240]}
+                log.warning("[Krea 2 Lab] cannot calibrate epoch %d: %s", epoch, exc)
+            self._rank()
+            self.write()
+        state.pop("current", None)
+        state.pop("mode", None)
+        state["status"] = "partial" if any(r.get("grid_errors") or any(
+            "error" in p for points in r.get("grid", {}).values() for p in points)
+            for _, _, r, _ in picks) else "complete"
+        self.write()
+        log.info("[Krea 2 Lab] post-training calibration %s", state["status"])
+
+    def _calibrate(self, row, prompts, render):
+        """Run the extra strengths on the saved adapter. Keep the original 1.0 scores."""
+        extra = EXTRA_STRENGTHS
+        row.pop("grid_errors", None)
         row["grid"] = {}
         for mode in ("raw", "turbo"):
-            points = row["grid"][mode] = []
-            if mode in row["modes"]:
-                points.append(dict(strength=1.0, **row["modes"][mode]))
+            self.report["calibration"]["mode"] = mode
+            self.write()
+            points = row["grid"][mode] = [dict(strength=1.0, **row["modes"][mode])]
             try:
                 log.info("[Krea 2 Lab] testing %s strengths at epoch %d", mode, row["epoch"])
-                rendered = render(self.directory, mode, extra)
+                rendered = render(self.directory, mode, extra, row["epoch"])
                 if len(rendered) != len(extra) * len(prompts):
                     raise ValueError("Unexpected number of calibration images")
                 for i, strength in enumerate(extra):
@@ -193,11 +257,12 @@ class Lab:
                     points.append(point)
             except Exception as exc:
                 row.setdefault("grid_errors", {})[mode] = str(exc)[:240]
+                log.warning("[Krea 2 Lab] %s strength sweep failed: %s", mode, exc)
             points.sort(key=lambda p: p["strength"])
-        self._rank()
 
     def evaluate(self, epoch, paths, prompts, recipe, turbo, raw_render):
         """Keep RAW and Turbo failures independent and leave training running after a missed check."""
+        self._pending = None
         primary = "turbo" if turbo else "raw"
         candidates = {primary: paths}
         row = {"epoch": epoch, "recipe": recipe, "modes": {}}
@@ -237,8 +302,7 @@ class Lab:
                         log.warning("[Krea 2 Lab] %s scoring skipped: %s", mode, exc)
                 self._rank()
                 if "calibrate" in self.flags and turbo:
-                    self.write()
-                    self._calibrate(row, prompts, raw_render)
+                    self._pending = row["signature"], list(prompts), raw_render
                 if self.report.get("declining") and "balance" in row:
                     log.warning("[Krea 2 Lab] sustained decline, possible overtraining")
                     self.stop = "stop" in self.flags

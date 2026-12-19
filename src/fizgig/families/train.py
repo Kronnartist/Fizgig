@@ -2693,15 +2693,21 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                          look=(look_now := (_look_ready() if not ov or ov.get("look") is None   # as launched
                                             else ov["look"] != "" and _look_ready(ov["look"], ov.get("look_strength")))))
         if validate:
-            def lab_render(directory, mode="raw", strengths=()):
+            def lab_render(directory, mode="raw", strengths=(), saved_epoch=None):
                 raw = mode == "raw"
                 if raw and neg is None:
                     raise ValueError("Missing RAW negative conditioning")
+                # Saved files already contain the evaluation weights. Swapping EMA back in here
+                # would silently test the final epoch three times.
+                if saved_epoch is not None and not raw:
+                    net.set_strength(SPEED, strength_now)
                 return _render_previews(
                     driver, dit, net, vae, conds if "score" in lab_flags else conds[:1],
-                    str(directory), epoch, output_name=mode, steps=28 if raw else steps_now,
+                    str(directory), epoch if saved_epoch is None else saved_epoch, output_name=mode,
+                    steps=28 if raw else steps_now,
                     cfg=4.5 if raw else cfg_now, speed=None if raw else speed_now,
-                    neg=neg, width=w, height=h, seed=sd, ema=evw, strengths=strengths,
+                    neg=neg, width=w, height=h, seed=sd, ema=evw if saved_epoch is None else None,
+                    strengths=strengths,
                     only_strengths=bool(strengths), lowmem=lowmem, swapped=bool(swapped), look=look_now)
 
             recipe = {"prompts": list(prompts), "seeds": [seed_at(sd, i) for i in range(len(prompts))], "size": [w, h],
@@ -3666,6 +3672,13 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
     shutil.copyfile(final, os.path.join(output_dir, f"{output_name}-{max_train_epochs:06d}.safetensors"))
     if save_state_on_train_end:
         state(max_train_epochs)
+    if lab is not None and "calibrate" in lab_flags:
+        try:
+            # Last use of the model. Never save a reloaded candidate over the final LoRA or resume state.
+            with torch.no_grad():
+                lab.finish(net)
+        except Exception:
+            logger.exception("[Krea 2 Lab] post-training calibration failed. Saved training files are intact.")
     logger.info(f"Training complete -> {final}")
     return final
 

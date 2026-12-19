@@ -466,10 +466,10 @@ def form(desc):
                  "Keeps the best numbered checkpoint and saves the current state normally.", default=False),
             _row("KREA2_PAIR", "Krea 2 • Compare RAW and Turbo", "check",
                  "Compare the first prompt at 28 steps, CFG 4.5. With scoring, render all prompts and rank both modes.", default=False),
-            _row("KREA2_CALIBRATE", "Krea 2 • Find the best LoRA strength", "check",
+            _row("KREA2_CALIBRATE", "Krea 2 • Calibrate top 3 after training", "check",
                  "Includes scoring and RAW comparison. Needs fixed-seed Turbo Samples with a visible face. "
-                 "Whenever either mode sets a new best, render five more strengths per mode and prompt. "
-                 "This can take much longer than training. Results appear in Krea 2 Lab.", default=False),
+                 "After the final model is saved, test up to three checkpoints with the highest mean face similarity "
+                 "across RAW and Turbo. Up to 30 extra renders per prompt. See Krea 2 Lab for results.", default=False),
         ]
     if desc.training_maps:
         params.append(_row("TRAINING_MAPS", "Training maps (watch what your LoRA is learning)",

@@ -30,9 +30,11 @@ def monitor(tmp_path, monkeypatch, flags, start=0):
 
 def evaluate(tracker, epoch, raw, turbo, recipe=42):
     prompts = ["portrait", "outdoors"]
-    def render(directory, mode="raw", strengths=()):
+
+    def render(directory, mode="raw", strengths=(), saved_epoch=None):
         if not strengths:
             return [(p, raw) for p in prompts]
+        assert saved_epoch is not None
         optimum = .65 if mode == "raw" else 1.2
         return [Frame(p, .9 - abs(s - optimum)) for p in prompts for s in strengths]
 
@@ -47,21 +49,89 @@ def evaluate(tracker, epoch, raw, turbo, recipe=42):
     return tracker.report["checks"][-1]
 
 
-def test_dual_modes_calibrate_only_leaders_and_rebuild_on_resume(tmp_path, monkeypatch):
+def fake_net(tmp_path, epochs):
+    loaded = []
+
+    def load(path):
+        loaded.append(Path(path).name)
+        return 2
+
+    for epoch in epochs:
+        (tmp_path / f"run-{epoch:06d}.safetensors").touch()
+    return SimpleNamespace(trainable_modules=lambda: [1, 2], load_trainable=load, loaded=loaded)
+
+
+def test_dual_modes_wait_for_finish_and_rebuild_on_resume(tmp_path, monkeypatch):
     flags = {"score", "pair", "calibrate"}
     run = monitor(tmp_path, monkeypatch, flags)
-    first = evaluate(run, 1, .7, .4)
-    assert [p["strength"] for p in first["grid"]["raw"]] == [.5, .65, .8, .9, 1., 1.2]
-    assert "grid" not in evaluate(run, 2, .6, .3)
-    assert "grid" in evaluate(run, 3, .4, .7)
+    net = fake_net(tmp_path, range(1, 6))
+    evaluate(run, 1, .75, .4)
+    evaluate(run, 2, .6, .3)
+    evaluate(run, 3, .4, .7)
+    assert all("grid" not in row for row in run.report["checks"])
+    assert run.report["calibration"]["status"] == "pending"
     run = monitor(tmp_path, monkeypatch, flags, start=3)
     assert run.report["divergent"]
     assert run.report["modes"]["raw"]["best"] == 1 and run.report["modes"]["turbo"]["best"] == 3
+    evaluate(run, 4, .6, .6)
+    evaluate(run, 5, None, .98)
+    assert not run.report["calibrated"]
+    run.finish(net)
+    assert run.report["calibration"]["epochs"] == [4, 1, 3]
+    assert net.loaded == [f"run-{i:06d}.safetensors" for i in (4, 1, 3)]
+    assert run.report["calibration"]["status"] == "complete"
+    first = run.report["checks"][0]
+    assert [p["strength"] for p in first["grid"]["raw"]] == [.5, .65, .8, .9, 1., 1.2]
     assert run.report["calibrated"]["raw"]["strength"] == .65
     assert run.report["calibrated"]["turbo"]["strength"] == 1.2
-    evaluate(run, 4, .2, .2, recipe=99)
-    assert not run.report["divergent"]
-    assert run.report["calibrated"]["turbo"]["epoch"] == 4
+    assert "grid" not in run.report["checks"][1]
+    assert "grid" not in run.report["checks"][4]
+    # Resuming a completed run should reuse complete matching results for selected checkpoints.
+    run = monitor(tmp_path, monkeypatch, flags, start=5)
+    evaluate(run, 6, .1, .1)
+    run.finish(net)
+    assert len(net.loaded) == 3
+    assert run.report["calibration"]["completed"] == [4, 1, 3]
+
+
+def test_shortlist_requires_matching_recipe_and_available_weights(tmp_path, monkeypatch):
+    run = monitor(tmp_path, monkeypatch, {"score", "pair", "calibrate"})
+    net = fake_net(tmp_path, [1, 3])
+    evaluate(run, 1, .95, .95)
+    evaluate(run, 2, .8, .8, recipe=99)
+    evaluate(run, 3, .2, .2, recipe=99)
+    run.finish(net)
+    assert net.loaded == ["run-000003.safetensors"]
+    assert run.report["calibrated"]["turbo"]["epoch"] == 3
+
+
+def test_shortlist_identity_over_prompt_and_partial_load_rejected(tmp_path, monkeypatch):
+    run = monitor(tmp_path, monkeypatch, {"score", "pair", "calibrate"})
+    net = fake_net(tmp_path, [1, 2, 3, 4])
+    for epoch in range(1, 5):
+        row = evaluate(run, epoch, .5 if epoch < 4 else .2, .5 if epoch < 4 else .2)
+        for m in row["modes"].values():
+            m.update(clip=epoch * .2, balance=epoch * .2 + m["face"] * .5)
+    net.load_trainable = lambda path: 1 if "000002." in path else 2
+    run.finish(net)
+    assert run.report["calibration"]["epochs"] == [3, 2, 1]
+    assert run.report["calibration"]["completed"] == [3, 1]
+    assert run.report["calibration"]["status"] == "partial"
+    assert "grid" not in run.report["checks"][1]
+    assert run.report["calibrated"]["raw"]["strength"] == .65
+
+
+def test_no_paired_candidates_and_disabled_option(tmp_path, monkeypatch):
+    net = fake_net(tmp_path, [1])
+    for flags in ({"score", "pair"}, {"score", "pair", "calibrate"}):
+        run = monitor(tmp_path, monkeypatch, flags)
+        evaluate(run, 1, None, .6)
+        run.finish(net)
+        assert not net.loaded
+        if "calibrate" in flags:
+            assert run.report["calibration"]["status"] == "skipped"
+        else:
+            assert "calibration" not in run.report
 
 
 def test_partial_failure_keeps_other_mode_and_never_stops(tmp_path, monkeypatch):
