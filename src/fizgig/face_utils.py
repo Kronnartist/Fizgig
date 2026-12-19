@@ -901,8 +901,10 @@ class _AdaFace:
                 limit_torch_threads()
             return cls._net
 
-    def embed_bgr(self, bgr):
+    def embed_bgr(self, bgr, *, details=None):
         faces, pad, img = self.backend.raw_faces(bgr, with_image=True)
+        if details is not None:
+            details["count"] = len(faces)
         if not faces:
             return None, None
         f = max(faces, key=lambda x: (x.bbox[2] - x.bbox[0]) * (x.bbox[3] - x.bbox[1]))
@@ -910,6 +912,8 @@ class _AdaFace:
             return None, None
         from insightface.utils import face_align
         from fizgig import face_vit
+        if details is not None:
+            details["landmarks"] = np.asarray(f.kps)
         crop = face_align.norm_crop(img, np.asarray(f.kps), 112)            # BGR
         emb = face_vit.embed(self.net(), np.ascontiguousarray(crop[..., ::-1]))
         bbox = None
@@ -1086,6 +1090,16 @@ class FaceEmbedder:
         self._ensure_loaded()
         with self._lock:
             return self._impl.embed_bgr(bgr)
+
+    def embed_with_landmarks(self, pil: Image.Image):
+        """AdaFace's largest-face embedding and detection details from the same CPU pass."""
+        if self.name != "adaface":
+            raise ValueError("Face landmarks require AdaFace.")
+        self._ensure_loaded()
+        details = {}
+        with self._lock:
+            vector, _ = self._impl.embed_bgr(_pil_to_bgr(pil), details=details)
+        return vector, details
 
     def embed_image(self, pil: Image.Image) -> Optional[np.ndarray]:
         return self.embed_pil(pil)[0]

@@ -35,13 +35,25 @@ These are experimental starting points. They use Muon, batch 1, EMA 0.98 and nat
 | Multi-Identity | 32 | 1 | 4e-5 | 24 | Two balanced subject folders with Fizgig LoRA Isolation. Supply separate triggers and class words |
 | 5090 Maximum Speed | 8 | 0.25 | 1e-4 | 16 | Quick tests using fixed INT8, early and middle blocks, no loss watch |
 
+## Keep identity tests separate from creative previews
+
+Enable **Recommend an identity checkpoint** or **Calibrate top 3 after training**, then open **Pinned identity prompts**. The **Add three angle prompts** button fills an empty field with a portrait, a three-quarter view and a profile. Review the prompts and set your trigger word before starting. Each line adds a preview. Use a single line for a cheaper test. A line can use `{trigger}` and `--seed 77`. Unspecified identity seeds start at 1234 and increase by one per line.
+
+Pinned prompts render first. Only their images enter identity scoring, RAW comparisons and strength calibration. The Samples tab holds creative prompts, which still appear in the gallery. With three pins and one creative prompt, one ordinary check makes four previews and a scheduled RAW comparison makes three more. An empty pinned field keeps the original behavior of scoring all Samples prompts.
+
+For runs launched with this version, a live Samples edit also updates the saved Krea 2 run used by **Continue** and **Resume**. Turning live previews off restores the launch values. The pinned field stays fixed during training. Changing the creative text or seed leaves pinned scores comparable. Changing the canvas, sampling steps, guidance, Turbo strength or identity recipe can start a new comparison group. A warning flags likely negative lists in positive prompts without editing them.
+
 ## Reading the scores
 
-Each ordinary preview is compared with the reference faces using AdaFace ViT and with its text using OpenCLIP ViT-B/32 (LAION-2B). The per-epoch values are mean cosine similarities. These are relative signals, not probabilities. CLIP can miss fine prompt details and truncates long text. The ordinary checkpoint ranking uses strength 1.00. The calibration results have a separate ranking.
+Each scored preview is compared with the reference faces using AdaFace ViT and with its text using OpenCLIP ViT-B/32 (LAION-2B). The per-epoch values are mean cosine similarities. These are relative signals, not probabilities. CLIP can miss fine prompt details and truncates long text. The ordinary checkpoint ranking uses strength 1.00. The calibration results have a separate ranking.
 
-The report recommends separate epochs for likeness, prompt match and balance. **Balance = 0.5 × face similarity + image/text similarity.** This weighting and the decline thresholds below are heuristics. Inspect the samples before choosing a deployment checkpoint. Scores are grouped by prompt, references and sampling settings. A missing face skips the check. Unavailable scoring models disable scoring for the run while training continues.
+The report recommends separate epochs for likeness, prompt match and balance. **Balance = 0.5 × face similarity + image/text similarity.** This weighting and the decline thresholds below are heuristics. Inspect the samples before choosing a deployment checkpoint. Scores are grouped by prompt, references and sampling settings. A missing or ambiguous face in a required preview skips that mode for the check. A group photo in an unscored creative preview has no effect. Unavailable scoring models disable scoring for the run while training continues.
 
-**Stop on sustained decline** is optional and requires scoring. Starting at epoch 6, three consecutive comparable checks after the best epoch must each be down by at least 0.015 in balance and either 0.02 in prompt match or 0.04 in likeness. A plateau alone never triggers a stop. A changed recipe or failed check breaks the streak. Early stopping waits for a local epoch boundary outside a shared training round. Pause takes priority. The normal final model and any requested end state reflect the last completed epoch. The recommended earlier checkpoint keeps its numbered filename.
+**Prioritize likeness** is on by default for scored runs in the app. It recommends the highest AdaFace result with CLIP breaking ties. Turn it off to rank by balance. **Stop on sustained decline** stays optional. Starting at epoch 6, likeness-first stopping requires three consecutive comparable face scores at least 0.04 below the best. With balance selected, the three checks must each drop at least 0.015 in balance and either 0.02 in prompt match or 0.04 in likeness. A plateau alone never triggers a stop. A changed recipe or failed check breaks the streak. Early stopping waits for a local epoch boundary outside a shared training round. Pause takes priority. The normal final model and any requested end state reflect the last completed epoch. The recommended earlier checkpoint keeps its numbered filename.
+
+**Check flexibility** is a separate advisory. From epoch 6, the Lab looks for three comparable checks with face scores at least 0.03 higher and CLIP scores at least 0.02 lower than the earlier best prompt match. Compare the indicated checkpoints on unfamiliar poses, outfits and backgrounds. The pattern can have other causes and never stops training by itself.
+
+**Likeness by estimated view** groups the generated faces using nose displacement from the eye midpoint along the eye axis. The boundaries are 0.18 and 0.50 times the eye separation. This is a rough visual cue, especially for profiles where one eye may be occluded. Missing angles stay blank. Compare the actual images and avoid treating the estimates as measured head rotation.
 
 ### Choose the validation schedule
 
@@ -82,6 +94,8 @@ Preview the grid, review the names and queue the snapshot. The queue must be emp
 
 A short RTX 5090 desktop check used one repeated 992 × 992 image, INT8 with zero blocks swapped, rank 32, batch 1, all 264 LoRA modules, four one-step epochs and previews off. Mean time over the final three steps was 2.32 s with padded attention and 2.03 s with native grouped-query attention. Peak reserved memory was 18.86 and 18.57 GiB respectively. These measurements describe this workload only. Different buckets, prompt lengths, compilation and GPU load can change the result.
 
+With **Performance profile** on the RTX 5090, previews can reuse fused text features and rotary position values across the denoising steps of one image. Positive and negative branches have independent caches. Each image and each strength starts fresh. This path requires evaluation mode, no block swapping and at least 2 GiB reported free before the loop. It leaves training gradients and the training memory planner alone. The CPU scorer also retains up to 64 OpenCLIP prompt embeddings per session.
+
 To benchmark caption transfers and one RAW block without training, run the following from the fork's root in PowerShell using Fizgig's environment.
 
 ```powershell
@@ -89,4 +103,4 @@ $env:PYTHONPATH = "src"
 .\venv\Scripts\python.exe -m fizgig.scripts.profile_krea2 .\user_data\models\krea2_raw_bf16.safetensors
 ```
 
-The benchmark uses synthetic inputs and frozen weights. The trainer also accepts `--krea2_lab profile,score,stop,pair` with `--krea2_folder <photos>` for references. Select only the flags needed. Scoring and pairing require scheduled previews. Pairing also requires the Turbo LoRA. Add `calibrate` to the comma-separated list to test the top three after training. For `pair` or `calibrate`, pass `--krea2_raw_every 3` for the app default or `--krea2_raw_every 0` for Turbo only. Omitting the CLI interval preserves the full paired behavior of existing scripts.
+The benchmark uses synthetic inputs and frozen weights. The trainer also accepts `--krea2_lab profile,score,stop,pair` with `--krea2_folder <photos>` for references. Select only the flags needed. Scoring and pairing require scheduled previews. Pairing also requires the Turbo LoRA. Add `calibrate` to the comma-separated list to test the top three after training. For `pair` or `calibrate`, pass `--krea2_raw_every 3` for the app default or `--krea2_raw_every 0` for Turbo only. Omitting the CLI interval preserves the full paired behavior of existing scripts. For identity-first ranking add `--krea2_identity_first`. With `--krea2_identity_count N`, place the N fixed prompts first in the preview file, with per-line seeds supplied through `--sample_prompt_seeds`. The remaining lines are creative previews.

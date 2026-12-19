@@ -50,7 +50,7 @@ def test_sample_now_after_an_edit_shows_its_own_prompt(tmp_path):
 
 def test_round_recorded_before_the_pictures_render():
     src = open(TRAIN, encoding="utf-8").read()
-    body = src[src.index("    def _previews(epoch):"):src.index("    def _make_ckpt_previews(path):")]
+    body = src[src.index("    def _previews("):src.index("    def _make_ckpt_previews(path):")]
     rec = body.index("_record_round(sample_dir, output_name, epoch, prompts)")
     for render in ("ckpt_previews.render(", "round.json.tmp", "local = _render_previews("):
         assert rec < body.index(render)

@@ -128,7 +128,7 @@ def start(source, family, lora, output_dir, image_folder, values, resume=False, 
     return rec["id"]
 
 
-def set_values(run_id, changes):
+def set_values(run_id, changes, *, remove=()):
     """Settings changed while the run trains (a prompt slider's live prompts): its record's, so Start again uses
     them."""
     try:
@@ -136,6 +136,8 @@ def set_values(run_id, changes):
             runs = _read()
             for r in runs:
                 if r.get("id") == run_id and isinstance(r.get("values"), dict):
+                    for key in remove:
+                        r["values"].pop(key, None)
                     r["values"].update(changes)
             _write(runs)
     except OSError:

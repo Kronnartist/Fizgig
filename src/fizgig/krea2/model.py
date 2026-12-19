@@ -449,7 +449,13 @@ class SingleStreamDiT(nn.Module):
         t: Tensor,
         pos: Tensor,
         mask: Tensor | None = None,
+        *,
+        preview_cache: dict | None = None,
     ) -> Tensor:
+        # The caller owns a fresh cache for each conditioning branch of one preview.
+        # Recomputing on a training pass is essential for gradients and changing adapter weights.
+        if self.training or torch.is_grad_enabled():
+            preview_cache = None
         img = self.first(img)
         t = self.tmlp(temb(t, self.config.tdim, device=img.device, dtype=img.dtype))
         tvec = self.tproj(t)
@@ -469,10 +475,15 @@ class SingleStreamDiT(nn.Module):
         # (to cut the distinct-shape count) measurably changed the output for short captions,
         # ~2% relative, while the equivalent padding of the COMBINED sequence is bit-exact. That
         # is unexplained and the change was reverted — see docs/PERF_ROADMAP.md.
-        txt_attn_params_nomask = AttentionParams.create_attention_params_from_mask(self.attn_mode, self.split_attn, 0, None)
-        txt_attn_params = AttentionParams.create_attention_params_from_mask(self.attn_mode, self.split_attn, 0, txtmask)
-        context = self.txtfusion(context, txt_attn_params_nomask, txt_attn_params)
-        context = self.txtmlp(context)
+        if preview_cache is not None and "context" in preview_cache:
+            context = preview_cache["context"]
+        else:
+            txt_attn_params_nomask = AttentionParams.create_attention_params_from_mask(self.attn_mode, self.split_attn, 0, None)
+            txt_attn_params = AttentionParams.create_attention_params_from_mask(self.attn_mode, self.split_attn, 0, txtmask)
+            context = self.txtfusion(context, txt_attn_params_nomask, txt_attn_params)
+            context = self.txtmlp(context)
+            if preview_cache is not None:
+                preview_cache["context"] = context
 
         combined = torch.cat((img, context), dim=1)  # image first, then text
 
@@ -508,7 +519,12 @@ class SingleStreamDiT(nn.Module):
         # shared varlen path requires.
         attn_params = AttentionParams.create_attention_params_from_mask(self.attn_mode, self.split_attn, imglen, txtmask)
 
-        freqs = self.posemb(pos)
+        if preview_cache is not None and "freqs" in preview_cache:
+            freqs = preview_cache["freqs"]
+        else:
+            freqs = self.posemb(pos)
+            if preview_cache is not None:
+                preview_cache["freqs"] = freqs
         attn_probe.layout((0, imglen), imglen, combined.shape[1], fulllen)    # the padded tail isn't attended
 
         for index, block in enumerate(self.blocks):

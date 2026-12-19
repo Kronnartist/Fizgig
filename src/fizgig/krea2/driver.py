@@ -393,6 +393,13 @@ class Krea2Driver(FamilyDriver):
         dev = "cuda" if torch.cuda.is_available() else "cpu"
         return self._seeded_noise(seed, width, height, dev).float().cpu()
 
+    def _preview_cache_ok(self, dit, device, steps):
+        # compact_transfer is enabled only by the 5090 training profile. Keep a margin
+        # for the denoiser and VAE, and stay off memory-constrained swap paths.
+        return (getattr(self, "compact_transfer", False) and steps > 1 and device.type == "cuda"
+                and not dit.training and not getattr(dit, "blocks_to_swap", 0)
+                and torch.cuda.mem_get_info(device)[0] >= 2 * 2**30)
+
     @torch.no_grad()
     @configured_generation
     def generate(self, dit, cond, width, height, *, steps, seed, cfg=1.0, neg_cond=None, sigmas=None, options=(),
@@ -428,14 +435,19 @@ class Krea2Driver(FamilyDriver):
         x1, x2 = (256 // 16) ** 2, (1280 // 16) ** 2
         ts = list(sigmas) + [0.0] if sigmas is not None and len(sigmas) == steps else \
             timesteps(img.shape[1], steps, x1, x2, mu=opts.get("mu"))
+        # Text fusion and RoPE depend on the prompt/adapter and grid, never the noisy
+        # image or timestep. A new generate() call (including any strength change) starts empty.
+        reuse = self._preview_cache_ok(dit, device, steps)
+        positive = {"preview_cache": {}} if reuse else {}
+        negative = {"preview_cache": {}} if reuse and guided else {}
         with torch.autocast(device_type=device.type, dtype=DTYPE):
             for i, (tc, tp) in enumerate(zip(ts[:-1], ts[1:])):
                 if on_step is not None:
                     on_step(i, len(ts) - 1)
                 t = torch.full((1,), tc, dtype=img.dtype, device=device)
-                v = dit(img=img, context=txt, t=t, pos=pos, mask=mask)
+                v = dit(img=img, context=txt, t=t, pos=pos, mask=mask, **positive)
                 if guided:
-                    u = dit(img=img, context=untxt, t=t, pos=unpos, mask=unmask)
+                    u = dit(img=img, context=untxt, t=t, pos=unpos, mask=unmask, **negative)
                     v = u + cfg * (v - u)
                 img = img + (tp - tc) * v
         from einops import rearrange

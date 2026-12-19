@@ -10,6 +10,7 @@ from statistics import mean
 from PIL import Image, ImageOps
 
 from fizgig.dataset.masks import is_mask_file
+from fizgig.krea2.identity import face_view, tradeoff, view_scores
 
 log = logging.getLogger(__name__)
 EXTRA_STRENGTHS = (0.50, 0.65, 0.80, 0.90, 1.20)
@@ -24,21 +25,31 @@ def pictures(folder):
                   key=lambda p: p.name.casefold())
 
 
-def verdict(rows):
+def verdict(rows, identity_first=False):
     """Compare only complete evaluations of the current prompt set. Failures break the stop streak."""
     if not rows or "balance" not in rows[-1]:
         return {}
     current = rows[-1]
     group = [r for r in rows if r.get("signature") == current["signature"] and "balance" in r]
-    best = max(group, key=lambda r: r["balance"])
+    balanced = max(group, key=lambda r: r["balance"])
+    closest = max(group, key=lambda r: (r["face"], r["clip"]))
+    best = closest if identity_first else balanced
     tail = rows[-3:]
-    decline = (current["epoch"] >= 6 and len(tail) == 3 and all(
-        r.get("signature") == current["signature"] and r["epoch"] > best["epoch"]
-        and r.get("balance", math.inf) <= best["balance"] - 0.015
-        and (r["clip"] <= best["clip"] - 0.02 or r["face"] <= best["face"] - 0.04)
-        for r in tail))
-    return {"best": best["epoch"], "likeness": max(group, key=lambda r: r["face"])["epoch"],
-            "adherence": max(group, key=lambda r: r["clip"])["epoch"], "declining": decline}
+
+    def worse(r):
+        if r.get("signature") != current["signature"] or "balance" not in r or r["epoch"] <= best["epoch"]:
+            return False
+        face_drop = r["face"] <= best["face"] - .04
+        if identity_first:
+            return face_drop
+        return r["balance"] <= best["balance"] - .015 and (r["clip"] <= best["clip"] - .02 or face_drop)
+
+    decline = current["epoch"] >= 6 and len(tail) == 3 and all(map(worse, tail))
+    result = {"best": best["epoch"], "likeness": closest["epoch"],
+              "adherence": max(group, key=lambda r: r["clip"])["epoch"], "declining": decline}
+    if identity_first:
+        result["balanced"] = balanced["epoch"]
+    return result
 
 
 class Clip:
@@ -51,6 +62,7 @@ class Clip:
                                                                             device="cpu")
         self.model.eval()
         self.tokenize = open_clip.get_tokenizer("ViT-B-32")
+        self.text_features = {}
 
 
 class Scorer(Clip):
@@ -77,23 +89,30 @@ class Scorer(Clip):
 
     def measure(self, paths, prompts):
         import torch
-        faces, clips = [], []
+        points = []
         with torch.inference_mode():
-            for path, prompt in zip(paths, prompts, strict=True):
-                face = self.face.embed(str(path))
-                if face is None:
-                    raise ValueError(f"No face in {Path(path).name}. Use visible-face samples for identity scoring.")
-                faces.append(mean(float(face @ ref) for ref in self.references))
+            for index, (path, prompt) in enumerate(zip(paths, prompts, strict=True), 1):
                 with Image.open(path) as photo:
-                    x = self.preprocess(photo.convert("RGB")).unsqueeze(0)
+                    rgb = ImageOps.exif_transpose(photo).convert("RGB")
+                    face, details = self.face.embed_with_landmarks(rgb)
+                    if face is None:
+                        raise ValueError(f"Prompt {index}: no usable face in {Path(path).name}.")
+                    if details["count"] != 1:
+                        raise ValueError(f"Prompt {index}: found {details['count']} faces. Use a single subject.")
+                    x = self.preprocess(rgb).unsqueeze(0)
                 image = self.model.encode_image(x, normalize=True)
-                text = self.model.encode_text(self.tokenize([prompt]), normalize=True)
-                clips.append(float((image * text).sum()))
-        a, b = mean(faces), mean(clips)
+                if prompt not in self.text_features:
+                    if len(self.text_features) >= 64:
+                        self.text_features.pop(next(iter(self.text_features)))
+                    self.text_features[prompt] = self.model.encode_text(self.tokenize([prompt]), normalize=True)
+                points.append({"face": mean(float(face @ ref) for ref in self.references),
+                               "clip": float((image * self.text_features[prompt]).sum()),
+                               "view": face_view(details.get("landmarks"))})
+        a, b = mean(p["face"] for p in points), mean(p["clip"] for p in points)
         if not math.isfinite(a + b):
             raise ValueError("Non-finite validation score")
         return {"face": a, "clip": b, "balance": 0.5 * a + b,
-                "per_prompt": [{"face": f, "clip": c} for f, c in zip(faces, clips)]}
+                "per_prompt": points, "views": view_scores(points)}
 
 
 def comparison(raw, turbo, dest):
@@ -110,7 +129,8 @@ def comparison(raw, turbo, dest):
 
 
 class Lab:
-    def __init__(self, output, name, flags, folder, start, settings, raw_every=None):
+    def __init__(self, output, name, flags, folder, start, settings, raw_every=None, identity_first=False):
+        self.identity_first = identity_first
         # Old CLI launches omit the interval and keep the full paired sweep.
         self.raw_every = raw_every if "pair" in flags else None
         self.turbo_first = self.raw_every is not None
@@ -123,6 +143,7 @@ class Lab:
         self.disabled = False
         self.stop = False
         self.report = {"name": name, "settings": settings, "profile": [], "checks": []}
+        self.report["objective"] = "identity" if identity_first else "balance"
         if "pair" in flags:
             self.report["raw_every"] = self.raw_every
         self._pending = None
@@ -152,12 +173,12 @@ class Lab:
     def _rank(self):
         """Keep existing single-preview report keys for older clients and sweep comparisons."""
         rows = self.report["checks"]
-        primary = verdict(rows)
+        primary = verdict(rows, self.identity_first)
         if not primary:
             self.report["declining"] = False
             previous = next((r for r in reversed(rows) if "balance" in r), None)
             if previous and previous.get("signature") != rows[-1].get("signature"):
-                for key in ("best", "likeness", "adherence"):
+                for key in ("best", "likeness", "adherence", "balanced"):
                     self.report.pop(key, None)
         self.report.update(primary)
         if not rows or "signature" not in rows[-1]:
@@ -171,7 +192,10 @@ class Lab:
             if not successful:
                 continue
             # A skipped measurement must break a decline streak, but the previous pick is still useful.
-            modes[mode] = verdict(history) or {**verdict(successful), "declining": False}
+            modes[mode] = verdict(history, self.identity_first) or {
+                **verdict(successful, self.identity_first), "declining": False}
+            if warning := tradeoff(history):
+                modes[mode]["tradeoff"] = warning
             if mode not in self.sweep_modes:
                 continue
             sweep = self.report.get("calibration", {})
@@ -361,7 +385,7 @@ class Lab:
                 if "calibrate" in self.flags and turbo:
                     self._pending = row["signature"], list(prompts), raw_render
                 if self.report.get("declining") and "balance" in row:
-                    log.warning("[Krea 2 Lab] sustained decline, possible overtraining")
+                    log.warning("[Krea 2 Lab] sustained decline in %s", self.report["objective"])
                     self.stop = "stop" in self.flags
             except Exception as e:
                 row["score_error"] = str(e)[:240]

@@ -1310,6 +1310,34 @@ _RESUME_SAMPLE_KEYS = ("SAMPLE_PROMPT", "SAMPLE_SEED", "SAMPLE_WIDTH", "SAMPLE_H
                        "LEARNING_RATE", "ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX")
 
 
+_KREA2_LIVE_KEYS = frozenset(k for k in _RESUME_SAMPLE_KEYS
+                             if k.startswith(("SAMPLE_", "FAMILY_TURBO_", "FAMILY_PREVIEW_")))
+
+
+def _krea2_samples_locked(run_id, form, prompts):
+    """Record the effective Samples override for Continue and a restart after Pause. Caller owns _lock."""
+    if not run_id or _run.get("history_id") != run_id or _run["family"] != "krea2":
+        return
+    current = dict(_run["values"])
+    original = _run.setdefault("krea2_initial_samples", {k: current[k] for k in _KREA2_LIVE_KEYS if k in current})
+    values = dict(original)
+    if prompts:
+        values.update({k: v for k, v in form.items() if k in _KREA2_LIVE_KEYS})
+        values["SAMPLE_PROMPT"] = prompts
+    # Turning live previews off puts both the trainer and the saved run back on launch values.
+    remove = _KREA2_LIVE_KEYS - values.keys()
+    for key in remove:
+        current.pop(key, None)
+    current.update(values)
+    _run["values"] = current
+    history.set_values(run_id, values, remove=remove)
+    state = load_state()
+    last = state.get("last_run") or {}
+    if last.get("family") == "krea2" and (last.get("values") or {}).get("LORA_NAME") == current.get("LORA_NAME"):
+        last["values"] = current
+        _write_json(STATE_FILE, state)
+
+
 # a prompt slider's live prompts: the request the web UI writes, and what the trainer took (fizgig.families.train's
 # SLIDER_LIVE / SLIDER_LIVE_APPLIED - named here so the server never imports torch)
 SLIDER_LIVE, SLIDER_LIVE_APPLIED = ".slider_prompts.json", ".slider_prompts_applied.json"
@@ -2309,6 +2337,7 @@ def _start_one(family_key, values, image_folder, resume, ft_continue, note, mode
     # completed pass proved, and takes the new ones when the Training stage starts (in _run_stages)
     recaching = resuming and _rebuilding_cache(plan)
     with _lock:
+        _run.pop("krea2_initial_samples", None)
         _run.update(state="starting", stage="", lora=inputs["LORA_NAME"], output_dir=out_dir, family=family_key,
                     values=dict(values), image_folder=image_folder, pause=False, resume="", resume_mode="",
                     recaching=recaching)
@@ -5151,10 +5180,11 @@ class Handler(BaseHTTPRequestHandler):
                 with _lock:
                     out = _run["output_dir"] if _run["proc"] is not None and _run["proc"].poll() is None else ""
                     fam = _run["family"]
+                    run_id = _run.get("history_id")
                 if not out:
                     return self.json({"error": "Nothing is training right now."}, 400)
                 form_now = b.get("form") if isinstance(b.get("form"), dict) else {}
-                if form_now:                     # the run's Samples values as changed: what a look at the run shows
+                if form_now and fam != "krea2":  # the run's Samples values as changed: what a look at the run shows
                     ok_keys = {k: v for k, v in form_now.items()
                                if str(k).startswith("SAMPLE_") or k in ("FAMILY_TURBO_STRENGTH", "FAMILY_TURBO_ON",
                                                                          "FAMILY_TURBO_STEPS", "FAMILY_TURBO_PACE",
@@ -5168,10 +5198,15 @@ class Handler(BaseHTTPRequestHandler):
                     _trig = str((_run.get("values") or {}).get("CAPTION_TRIGGER_WORD") or "")
                 prompts = [p for p in (with_trigger(ln, _trig) for ln in prompts) if p]
                 if not b.get("on") or not prompts:
-                    try:
-                        os.remove(side)
-                    except OSError:
-                        pass
+                    with _lock:
+                        if _run.get("history_id") != run_id:
+                            return self.json({"error": "The active run changed."}, 409)
+                        try:
+                            os.remove(side)
+                        except FileNotFoundError:
+                            pass
+                        if fam == "krea2":
+                            _krea2_samples_locked(run_id, {}, "")
                     return self.json({"ok": True, "on": False})
                 live = {"prompts": prompts, "seed": _seed(b.get("seed"), 1234),
                         "width": _seed(b.get("width"), 1024), "height": _seed(b.get("height"), 1024)}
@@ -5194,7 +5229,12 @@ class Handler(BaseHTTPRequestHandler):
                 if ck:                  # the preview-model tick (Qwen's Turbo): its file when ticked, "" = off
                     path = pref_path(load_prefs(), ck[0].pref_key) if b.get("checkpoint") else ""
                     live["checkpoint"] = path if (not path or os.path.isfile(path)) else ""
-                _write_json(side, live)
+                with _lock:
+                    if _run.get("history_id") != run_id:
+                        return self.json({"error": "The active run changed."}, 409)
+                    _write_json(side, live)
+                    if fam == "krea2":
+                        _krea2_samples_locked(run_id, form_now, str(b["prompts"]).strip())
                 return self.json({"ok": True, "on": True})
             if path == "/api/run/now":               # Sample now / Save now: a request the trainer takes after a step
                 what = str(b.get("what") or "")

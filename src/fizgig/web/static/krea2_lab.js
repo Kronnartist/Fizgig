@@ -4,6 +4,7 @@
 const k2Options = [
   ["PROFILE", "Profiling"], ["SCORE", "Identity scoring"], ["PAIR", "RAW + Turbo"],
   ["STOP", "Early stop"], ["CALIBRATE", "Top 3 after training"], ["VALIDATION", "Validation"],
+  ["IDENTITY_FIRST", "Likeness first"], ["IDENTITY_PROMPTS", "Pinned prompts"],
 ];
 
 const k2Presets = [
@@ -65,9 +66,14 @@ function k2Guide() {
       text("Find a LoRA strength", "After the final save, Turbo first tests 0.65, 0.90 and 1.20 on the three strongest face matches. It reuses 1.00 and refines the winner. Full tests six strengths in each mode. Prompt match breaks ties."),
       call("Show validation schedule", () => jump("VALIDATION")),
       call("Show results button", () => k2Reveal($("k2Results")))]],
+    ["Identity", () => [
+      text("Keep the face test fixed", "Pin a portrait, three-quarter view and profile before launch. Only these prompts count toward scores and calibration. Change creative prompts in Samples while training. Continue remembers live changes."),
+      text("Read the angles", "Results group faces by their estimated view from eye and nose landmarks. Check the images when a view is missing. A profile prompt can still produce a front view."),
+      text("Watch for lost flexibility", "Likeness first ranks by the face score. A drop in prompt match as likeness improves flags an earlier checkpoint for comparison. The warning alone never stops training."),
+      call("Show pinned prompts", () => jump("IDENTITY_PROMPTS"))]],
     ["Performance", () => [
       text("See where time and memory go", "The profile records time per step and peak VRAM by epoch. On the RTX 5090 it also skips transferring unused caption padding. The new photo presets enable native grouped-query attention."),
-      text("Spend less time on previews", "The fork keeps preview noise on the GPU and reuses the image grid for guidance. Training also skips building unused position and mask data."),
+      text("Spend less time on previews", "With the RTX 5090 profile, each preview reuses text and position calculations across denoising steps when memory permits. New prompts, images and strengths each start with a fresh cache."),
       text("Compare training settings", "Compare ranks, learning rates and block groups across up to 12 runs. Preview the list before queueing. You choose when to start the queue."),
       call("Show experiment planner", () => k2Reveal($("k2Plan")))]],
   ];
@@ -90,6 +96,38 @@ function k2Guide() {
     el("p", {id: "k2Context", hidden: true}));
 }
 
+function k2IdentityState(available, scoring) {
+  const field = $("f_KREA2_IDENTITY_PROMPTS");
+  if (!field || !available) return 0;
+  const lines = value => String(value || "").split(/\r?\n/).map(s => s.trim()).filter(s => s && !s.startsWith("#"));
+  const fixed = lines(field.value);
+  const creative = lines(S.values.SAMPLE_PROMPT);
+  const count = fixed.length;
+  let note = $("k2PinnedNote");
+  if (!note) {
+    const add = el("button", {class: "btn btn-sm", type: "button", id: "k2Angles", text: "Add three angle prompts",
+      onclick: () => {
+        if (field.disabled || field.readOnly || field.value.trim()) return;
+        field.value = [
+          "{trigger}, close portrait facing the camera, neutral expression, soft daylight, plain background --seed 1234",
+          "{trigger}, waist-up three-quarter portrait, slight smile, dark jacket, outdoors in open shade --seed 1235",
+          "{trigger}, side profile portrait facing left, hair behind the ear, soft window light --seed 1236",
+        ].join("\n");
+        field.dispatchEvent(new Event("input", {bubbles: true}));
+      }});
+    note = el("span", {id: "k2PinnedNote", class: "field-hint", "aria-live": "polite"});
+    field.insertAdjacentElement("afterend", el("div", {class: "k2-line"}, add, note));
+  }
+  $("k2Angles").hidden = !!field.value.trim();
+  const bad = [...fixed, ...creative].some(s => /^negative( prompt)?\s*:/i.test(s) ||
+    (s.match(/\b(blurry|deformed|watermark|bad anatomy|low quality|extra fingers|worst quality)\b/gi) || []).length >= 3);
+  note.textContent = (!scoring ? "Enable scoring or calibration to use pinned prompts."
+    : count ? count + " scored per check · " + creative.length + " creative in Samples"
+    : "Scoring all " + creative.length + " Samples prompts.") +
+    (bad ? " Check the positive prompts. A line looks like a negative prompt." : "");
+  return count;
+}
+
 function k2GuideState(hidden) {
   const links = $("k2Links");
   if (!links) return;
@@ -97,6 +135,8 @@ function k2GuideState(hidden) {
   const calibrate = !!S.values.KREA2_CALIBRATE;
   const available = !hidden.has("KREA2_PROFILE");
   const enabled = calibrate || S.values.KREA2_PAIR;
+  const scoring = calibrate || S.values.KREA2_SCORE;
+  const pinned = k2IdentityState(available, scoring);
   const schedule = S.values.KREA2_VALIDATION || $("f_KREA2_VALIDATION")?.value || "Full";
   const full = schedule.startsWith("Full");
   const only = schedule === "Turbo only";
@@ -112,13 +152,15 @@ function k2GuideState(hidden) {
   links.querySelectorAll("button").forEach((button, i) => {
     const key = k2Options[i][0];
     const included = calibrate && (key === "SCORE" || (key === "PAIR" && !only));
-    const on = key === "VALIDATION" ? enabled : included || (key === "PAIR" ? !only && enabled : !!S.values["KREA2_" + key]);
+    const on = key === "VALIDATION" ? enabled : key === "IDENTITY_PROMPTS" ? scoring && pinned > 0
+      : key === "IDENTITY_FIRST" ? scoring && S.values.KREA2_IDENTITY_FIRST !== false
+      : included || (key === "PAIR" ? !only && enabled : !!S.values["KREA2_" + key]);
     const input = $("f_KREA2_" + key);
-    button.hidden = key === "VALIDATION" && !input;
+    button.hidden = !input;
     button.disabled = !input || hidden.has("KREA2_" + key);
     button.classList.toggle("k2-on", on);
     button.querySelector("b").textContent = key === "VALIDATION" ? schedule.split(" - ")[0]
-      : included ? "Included" : on ? "On" : "Off";
+      : key === "IDENTITY_PROMPTS" ? String(pinned) : included ? "Included" : on ? "On" : "Off";
     input?.closest(".form-row")?.classList.add("k2-feature");
   });
 }
@@ -239,14 +281,16 @@ function krea2Lab() {
       for (const d of r.runs) {
         const best = d.checks.find(c => c.epoch === d.best);
         if (!best?.signature || d.result !== "finished") continue;
-        if (!groups.has(best.signature)) groups.set(best.signature, []);
-        groups.get(best.signature).push({name: d.name, ...best});
+        const key = best.signature + "/" + (d.objective || "balance");
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push({name: d.name, identity: d.objective === "identity", ...best});
       }
       for (const group of groups.values()) {
         if (group.length < 2) continue;
-        const lead = group.sort((a, b) => b.balance - a.balance)[0];
-        output.append(hint("Highest balance across " + group.length + " matching completed runs · " + lead.name +
-          " · " + pick(lead.epoch) + " · " + fmt(lead.balance)));
+        const metric = group[0].identity ? "face" : "balance";
+        const lead = group.sort((a, b) => b[metric] - a[metric] || b.clip - a.clip)[0];
+        output.append(hint("Highest " + metric + " score across " + group.length + " matching completed runs · " +
+          lead.name + " · " + pick(lead.epoch) + " · " + fmt(lead[metric])));
       }
       output.append(table(["Run", "Rank", "LR", "Blocks", "Best RAW", "Best Turbo", "Best preview", "Balance", "Latest ms/step", "Peak GiB"],
         r.runs.map(d => {
@@ -263,6 +307,9 @@ function krea2Lab() {
         details.append(hint([cfg.gpu, cfg.precision, cfg.native_gqa ? "Native GQA" : "", cfg.optimizer, cfg.swap + " swapped", "Seed " + cfg.seed,
           cfg.compact ? "Compact transfers" : "", cfg.blocks.join(", ")].filter(Boolean).join(" · ")));
         if (d.stopped) details.append(hint("Early stop at epoch " + d.stopped + "."));
+        const identity = d.objective === "identity";
+        if (d.objective && d.checks.length) details.append(hint((identity ? "Likeness first" : "Balance first") +
+          (cfg.pinned ? " · " + cfg.pinned + " pinned identity prompts" : " · All Samples prompts scored")));
         const turboFirst = Number.isInteger(d.raw_every);
         if (turboFirst) {
           const last = d.checks.at(-1);
@@ -293,8 +340,30 @@ function krea2Lab() {
         if (modes.length) {
           if (d.divergent) details.append(el("strong", {text: "RAW and Turbo favor different checkpoints."}));
           details.append(table(["Mode at 1.00", "Best balance", "Best face", "Best prompt", "Trend"],
-            modes.map(([mode, m]) => [title(mode), pick(m.best), pick(m.likeness), pick(m.adherence),
-              m.declining ? "Possible overtraining" : "—"])));
+            modes.map(([mode, m]) => [title(mode), pick(m.balanced || m.best), pick(m.likeness), pick(m.adherence),
+              m.declining ? "Declining" : m.tradeoff ? "Check flexibility" : "—"])));
+          for (const [mode, m] of modes) {
+            const w = m.tradeoff;
+            if (w) details.append(el("strong", {text: title(mode) + " · Check flexibility"}),
+              hint("For three checks likeness rose while prompt match fell. Compare " + pick(w.baseline) + " with " +
+                pick(w.current) + " for pose and clothing. Face +" + fmt(w.face_gain) + " · CLIP −" + fmt(w.clip_drop) +
+                ". This warning alone does not stop training."));
+            const chosen = d.checks.find(c => c.epoch === m.best);
+            const points = chosen?.modes?.[mode]?.per_prompt;
+            if (points?.some(p => p.view)) {
+              details.append(el("strong", {text: title(mode) + " pick at 1.00 · " + pick(m.best)}),
+                table(["Estimated view", "Face", "CLIP", "Seed", "Identity prompt"],
+                  points.map((p, i) => [p.view || "unknown", fmt(p.face), fmt(p.clip),
+                    chosen.recipe.seeds[i], chosen.recipe.prompts[i]])));
+            }
+          }
+          const angles = d.checks.flatMap(c => Object.entries(c.modes || {}).filter(([, m]) => m.views)
+            .map(([mode, m]) => [pick(c.epoch), title(mode), ...["front", "three-quarter", "profile"].map(
+              view => fmt(m.views[view]?.face))]));
+          if (angles.length) details.append(el("details", {}, el("summary", {text: "Likeness by estimated view"}),
+            hint("Mean face score by observed eye and nose position. A dash means no face in that view. " +
+              "The estimate can be wrong, especially in profile. Compare matching prompts and seeds."),
+            table(["Epoch", "Mode", "Front", "Three-quarter", "Profile"], angles)));
           for (const [mode, p] of Object.entries(d.calibrated || {})) {
             details.append(el("strong", {text: title(mode) + " · " + d.name + "-" +
               String(p.epoch).padStart(6, "0") + ".safetensors · LoRA strength " + p.strength.toFixed(2)}),
@@ -315,12 +384,12 @@ function krea2Lab() {
           }
         }
         if (d.best && modes.length < 2) {
-          details.append(el("strong", {text: (turboFirst ? "Best balance at 1.00" : "Recommended") + " · " + d.name + "-" +
+          details.append(el("strong", {text: (identity ? "Best likeness at 1.00" : turboFirst ? "Best balance at 1.00" : "Recommended") + " · " + d.name + "-" +
             String(d.best).padStart(6, "0") + ".safetensors"}),
             hint("Likeness " + pick(d.likeness) + " · Prompt match " + pick(d.adherence) +
               " · References " + (d.references || []).join(", ")));
           const best = d.checks.find(c => c.epoch === d.best);
-          if (best?.per_prompt) best.per_prompt.forEach((p, i) => {
+          if (best?.per_prompt && !best.views) best.per_prompt.forEach((p, i) => {
             details.append(hint("Face " + fmt(p.face) + " · CLIP " + fmt(p.clip) + " · " + best.recipe.prompts[i]));
           });
         }

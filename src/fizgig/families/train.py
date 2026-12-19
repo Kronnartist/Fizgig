@@ -1217,7 +1217,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                  background_kept="1", face_weight=1.0, face_area="face", face_cycle="1:0", face_until="0:0",
                  caption_dropout=0.0, stage_dataset_config=None, stage_until=0.3, stage_blend=0.1,
                  batch_size_auto=False, send_only_swap=False, krea2_lab="", krea2_folder="",
-                 krea2_raw_every=None):
+                 krea2_raw_every=None, krea2_identity_count=0, krea2_identity_first=False):
     desc = get_family(family)
     if desc is None or not desc.training_ready:
         raise RuntimeError(f"unknown or untrainable family {family!r}")
@@ -1237,6 +1237,10 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         raise ValueError("Krea 2 RAW interval must be zero or positive.")
     if "calibrate" in lab_flags:
         lab_flags.update(("score", "pair"))
+    if "score" not in lab_flags:
+        krea2_identity_count = 0
+    if not 0 <= krea2_identity_count <= len(sample_prompts or ()):
+        raise ValueError("Krea 2 identity prompt count must fit the scheduled previews.")
     if "stop" in lab_flags and "score" not in lab_flags:
         raise ValueError("Krea 2 early stopping needs identity scoring.")
     if "score" in lab_flags and (not krea2_folder or not sample_seed):
@@ -2420,7 +2424,8 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                 "compact": getattr(driver, "compact_transfer", False), "precision": precision, "swap": blocks_to_swap,
                 "native_gqa": native_gqa, "optimizer": optimizer_type, "network": network_type,
                 "rank": network_dim, "lr": learning_rate, "blocks": sorted(train_blocks or []), "seed": seed,
-            }, raw_every=krea2_raw_every)
+                "pinned": krea2_identity_count,
+            }, raw_every=krea2_raw_every, identity_first=krea2_identity_first)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             logger.warning("[Krea 2 Lab] monitor unavailable, training continues: %s", exc)
     previews_off = [False]
@@ -2505,10 +2510,18 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             except Exception:
                 logger.exception("[sample override] could not encode the override prompt - using the configured ones")
                 conds = encoded
+                if krea2_identity_count:
+                    # Keep pinned seeds aligned with the launch text if a live re-encode failed.
+                    ov, prompts, sd = None, sample_prompts, sample_seed
         if not sd:          # seed 0 = a fresh random seed every preview round, as on the other trainers
             sd = random.randint(1, 2 ** 31 - 1)
         # a prompt's own --seed (#420): this round's seeds become one per prompt
         sd = round_seeds(sd, ov.get("seeds") if ov else sample_prompt_seeds, len(prompts))
+        if ov and conds is not encoded and krea2_identity_count:
+            from fizgig.krea2.identity import preview_inputs
+            conds, prompts, sd = preview_inputs(
+                conds, prompts, sd, krea2_identity_count, encoded, sample_prompts,
+                round_seeds(sample_seed, sample_prompt_seeds, len(sample_prompts)))
         if cfg_now and cfg_now > 1.0 and neg is None:
             # CFG asked for mid-run on a run that has no negative encoded (a CFG-free family): render without it
             logger.warning(f"[sample] CFG {cfg_now:g} needs a negative prompt this run did not encode - this preview "
@@ -2696,6 +2709,13 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                          look=(look_now := (_look_ready() if not ov or ov.get("look") is None   # as launched
                                             else ov["look"] != "" and _look_ready(ov["look"], ov.get("look_strength")))))
         if validate:
+            # Retain only the scored inputs in the saved calibration closure. A creative edit
+            # must not change the signature, candidate list or strength render count.
+            count = krea2_identity_count or len(prompts)
+            scored_prompts = list(prompts[:count])
+            scored_conds = conds[:count] if "score" in lab_flags else conds[:1]
+            scored_seeds = [seed_at(sd, i) for i in range(count)]
+
             def lab_render(directory, mode="raw", strengths=(), saved_epoch=None):
                 raw = mode == "raw"
                 if raw and neg is None:
@@ -2705,20 +2725,20 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                 if saved_epoch is not None and not raw:
                     net.set_strength(SPEED, strength_now)
                 return _render_previews(
-                    driver, dit, net, vae, conds if "score" in lab_flags else conds[:1],
+                    driver, dit, net, vae, scored_conds,
                     str(directory), epoch if saved_epoch is None else saved_epoch, output_name=mode,
                     steps=28 if raw else steps_now,
                     cfg=4.5 if raw else cfg_now, speed=None if raw else speed_now,
-                    neg=neg, width=w, height=h, seed=sd, ema=evw if saved_epoch is None else None,
+                    neg=neg, width=w, height=h, seed=scored_seeds, ema=evw if saved_epoch is None else None,
                     strengths=strengths,
                     only_strengths=bool(strengths), lowmem=lowmem, swapped=bool(swapped), look=look_now)
 
-            recipe = {"prompts": list(prompts), "seeds": [seed_at(sd, i) for i in range(len(prompts))], "size": [w, h],
+            recipe = {"prompts": scored_prompts, "seeds": scored_seeds, "size": [w, h],
                       "cfg": cfg_now, "steps": steps_now, "turbo": strength_now if speed_now else 0,
                       "negative": sample_negative or "", "look": bool(look_now)}
             # Extra-strength renders follow each ordinary sample in the same prompt's group.
             try:
-                lab.evaluate(epoch, local[::1 + len(sample_strengths or ())], prompts, recipe,
+                lab.evaluate(epoch, local[::1 + len(sample_strengths or ())][:count], scored_prompts, recipe,
                              speed_now is not None, lab_render)
             except Exception:
                 lab.stop = False
@@ -3713,6 +3733,10 @@ def setup_parser():
     p.add_argument("--native_gqa", action="store_true",
                    help="Krea 2: attention on each picture's own token count, unpadded, with SDPA's enable_gqa (no repeated "
                         "key/value heads)")
+    p.add_argument("--krea2_identity_count", type=int, default=0,
+                   help="Score only the first N fixed identity prompts. Samples edits replace the remaining prompts.")
+    p.add_argument("--krea2_identity_first", action="store_true",
+                   help="Rank by AdaFace with CLIP as a tie-breaker. Stop only on sustained likeness decline.")
     p.add_argument("--krea2_raw_every", type=int, metavar="N",
                    help="Krea 2 pair/calibrate: Turbo first, RAW every N checks (0 disables RAW). "
                         "Omit for full paired validation and calibration.")
@@ -3977,6 +4001,7 @@ def main():
         slider_guidance=a.slider_guidance, slider_anchors=a.slider_anchors or (),
         slider_anchor_weight=a.slider_anchor_weight, slider_bank=a.slider_bank, slider_bank_res=a.slider_bank_res,
         krea2_lab=a.krea2_lab, krea2_folder=a.krea2_folder, krea2_raw_every=a.krea2_raw_every,
+        krea2_identity_count=a.krea2_identity_count, krea2_identity_first=a.krea2_identity_first,
         train_blocks=[b.strip() for b in a.train_blocks.split(",") if b.strip()] or None,
         metadata_title=a.metadata_title, metadata_author=a.metadata_author,
         metadata_description=a.metadata_description, metadata_license=a.metadata_license,

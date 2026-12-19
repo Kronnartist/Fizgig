@@ -125,6 +125,20 @@ def test_trials_launch_actual_block_selection_and_controls(tmp_path):
             assert "--train_blocks" not in cmd
         else:
             assert cmd[cmd.index("--train_blocks") + 1].split(",") == [f"block_{i}" for i in range(18)]
+    identity = plan({**base, "KREA2_IDENTITY_PROMPTS": "front --seed 77\n# comment\n{trigger}, side",
+                     "CAPTION_TRIGGER_WORD": "subject", "SAMPLE_PROMPT": "outdoors\nwide --seed 50",
+                     "SAMPLE_SEED": "23"})
+    assert not identity.problems
+    cmd = identity.stages[-1].cmd
+    assert "--krea2_identity_first" in cmd
+    assert cmd[cmd.index("--krea2_identity_count") + 1] == "2"
+    assert cmd[cmd.index("--sample_prompt_seeds") + 1] == "77,1235,23,50"
+    prompt_file = cmd[cmd.index("--sample_prompts") + 1]
+    assert dict(identity.files)[prompt_file].splitlines() == ["front", "subject, side", "outdoors", "wide"]
+    manual = plan({**base, "KREA2_IDENTITY_FIRST": False}).stages[-1].cmd
+    assert "--krea2_identity_first" not in manual and "--krea2_identity_count" not in manual
+    assert plan({**base, "KREA2_IDENTITY_PROMPTS": "# only comments"}).problems
+
     legacy = dict(base)
     legacy.pop("KREA2_VALIDATION", None)
     cmd = plan(legacy).stages[-1].cmd

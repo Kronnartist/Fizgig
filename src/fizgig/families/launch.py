@@ -1384,6 +1384,8 @@ def train_command(desc, inputs, plan):
                                   ("--speed_lora_strength" in cmd and cmd[cmd.index("--speed_lora_strength") + 1] == "0")):
                 plan.problems.append("RAW comparison needs the Krea 2 Turbo LoRA enabled in Samples and Preferences.")
         cmd += ["--krea2_lab", ",".join(lab), "--krea2_folder", st["image_folder"]]
+        if "score" in lab and st.get("krea2_identity_first"):
+            cmd.append("--krea2_identity_first")
         if "pair" in lab and st.get("krea2_raw_every") is not None:
             cmd += ["--krea2_raw_every", str(st["krea2_raw_every"])]
     if (desc.identity_blocks and st.get("FAMILY_FAST_ID")
@@ -1475,7 +1477,11 @@ def _preview_flags(desc, st, plan, cmd):
     else:
         from fizgig.families.sample_prompts import split_line, with_trigger
         lines = []
-        for raw in sm.get("prompts") or []:
+        pinned = []
+        if desc.key == "krea2" and "score" in (st.get("krea2_lab") or []):
+            pinned = st.get("krea2_identity_prompts") or []
+        fixed = 0
+        for index, raw in enumerate([*pinned, *(sm.get("prompts") or [])]):
             ln = raw.strip()
             if not ln or ln.startswith("#"):
                 continue
@@ -1485,8 +1491,19 @@ def _preview_flags(desc, st, plan, cmd):
             _trig = _s(st.get("caption_trigger"))
             ln = with_trigger(ln, _trig if _trig and _trig.lower() != "trigger_word" else st.get("DOP_FOLDER_TRIGGER"))
             if ln:
+                if index < len(pinned):
+                    if own is None:
+                        own = 1234 + fixed
+                    fixed += 1
+                elif fixed and own is None and str(sm.get("seed")).strip().isdigit():
+                    # Creative previews retain their own seed sequence, also used by live edits.
+                    own = int(sm["seed"]) + len(lines) - fixed
                 lines.append(ln)
                 own_seeds.append(own)
+        if fixed:
+            out += ["--krea2_identity_count", str(fixed)]
+        elif any(ln.strip() for ln in pinned):
+            plan.problems.append("Add at least one usable pinned identity prompt or clear the field.")
         if multi_person_on(desc, st):            # the previews read the prompts fused, as training reads the captions
             from fizgig.families import multi_person as mp
             rules = [r for _f, s, _w, _x in multi_person_subjects(desc, st) if s for r in s["rules"]]
