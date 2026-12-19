@@ -490,6 +490,14 @@ def form(desc):
             _row("KREA2_PAIR", "Krea 2 • Compare RAW and Turbo", "check",
                  "Add RAW previews at 28 steps and CFG 4.5 on the schedule below. With identity scoring, "
                  "compare all prompts. Otherwise compare the first prompt.", default=False),
+            _row("KREA2_SMART", "Krea 2 • Protect identity and prompt fit", "check",
+                 "Includes scoring. Compare matched previews on face similarity, prompt fit and weakest views. "
+                 "This takes priority over identity-only ranking. Early stopping remains optional.", default=False),
+            _row("KREA2_OVERNIGHT", "Krea 2 • Automatically optimize after training", "check",
+                 "Single person, one distinct trigger and three reference photos. Enables protected ranking, "
+                 "calibration and a Deep 768 px profile with two-way tests and independent validation. "
+                 "Keep the web app open. No extra renders during normal training beyond the Lab schedule.",
+                 default=False),
             _row("KREA2_CALIBRATE", "Krea 2 • Calibrate top 3 after training", "check",
                  "Includes scoring and follows the validation schedule below. Use fixed-seed Turbo Samples "
                  "with a visible face. After the final save, test the three closest identity matches at different "
@@ -1373,7 +1381,8 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
     hidden, disabled, notes, force, actions = set(), set(), {}, {}, {}
     if desc.key == "krea2" and _kind(desc, values) != "standard":
         hidden.update(("KREA2_PROFILE", "KREA2_SCORE", "KREA2_STOP", "KREA2_PAIR", "KREA2_CALIBRATE",
-                       "KREA2_VALIDATION", "KREA2_IDENTITY_FIRST", "KREA2_IDENTITY_PROMPTS"))
+                       "KREA2_VALIDATION", "KREA2_IDENTITY_FIRST", "KREA2_IDENTITY_PROMPTS",
+                       "KREA2_SMART", "KREA2_OVERNIGHT"))
     disabled_choices = {}                         # {key: {choice: why}}: single choices greyed in a row of pills
     poll = False                                  # something is under way (a download): the page asks again soon
     ck_turbo = False                              # previews on a preview checkpoint that takes the Turbo LoRA
@@ -1980,8 +1989,9 @@ def inputs(desc, values, *, models, python, repo_dir, image_folder, cache_root, 
         krea2_identity_first=bool(v.get("KREA2_IDENTITY_FIRST", True)),
         krea2_identity_prompts=s("KREA2_IDENTITY_PROMPTS").splitlines(),
         krea2_raw_every=KREA2_VALIDATION.get(s("KREA2_VALIDATION"), KREA2_VALIDATION[KREA2_DEFAULT_VALIDATION]),
-        krea2_lab=[k.lower() for k in ("PROFILE", "SCORE", "STOP", "PAIR", "CALIBRATE")
-                   if b("KREA2_" + k) or (k in ("SCORE", "PAIR") and b("KREA2_CALIBRATE"))]
+        krea2_lab=[k.lower() for k in ("PROFILE", "SCORE", "STOP", "PAIR", "CALIBRATE", "SMART")
+                   if b("KREA2_" + k) or (k in ("SCORE", "PAIR") and b("KREA2_CALIBRATE"))
+                   or (k == "SCORE" and b("KREA2_SMART")) or (k != "STOP" and b("KREA2_OVERNIGHT"))]
                   if desc.key == "krea2" and kind == "standard" else [],
         send_only_swap=bool(send_only_swap),
         loss_watch={"detect": b("KREA2_LOSS_WATCH") and desc.loss_watch,

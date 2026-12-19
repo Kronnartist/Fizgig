@@ -259,3 +259,52 @@ def test_only_missing_original_gets_fixed_retry(run, monkeypatch, fail_all):
         assert sum(seed == 3459 for _, seed in seen) == 3
         assert sum(seed == 9012 and text == job["auto"]["controls"][2] for text, seed in seen) == 1
         assert "Seed 3459" in auto.report_html(result)
+
+
+@pytest.mark.parametrize("resume", ["", "saved-state"])
+def test_start_to_overnight_profile(run, monkeypatch, resume):
+    """Real server start, queued wait and dispatch. Simulate training and the two worker boundaries."""
+    from fizgig.web import helpers, server, tools
+    run.update(result="running", values={"KREA2_OVERNIGHT": True})
+    pending, jobs, launched = [], [], []
+    monkeypatch.setattr(server, "_run", dict(proc=None, state="idle"))
+    monkeypatch.setattr(server, "_startup", {"offer": False})
+    monkeypatch.setattr(server, "_rebuilding_cache", lambda plan: True)
+    monkeypatch.setattr(server, "_plan", lambda *args: (
+        None, dict(LORA_NAME=run["lora"], LORA_OUTPUT_DIR=run["output_dir"], krea2_lab=["smart"]),
+        NS(problems=[], files=[], dirs=[], console=[], stages=[NS(name="Training", cmd=["train"])])))
+    monkeypatch.setattr(server.history, "start", lambda *a, **kw: run["id"])
+    monkeypatch.setattr(server.history, "runs", lambda: [run])
+    monkeypatch.setattr(server, "load_state", lambda: {})
+    monkeypatch.setattr(server, "load_prefs", lambda: {})
+    for obj, key in ((server, "save_state"), (server, "set_folder_lora_name"), (server, "append_log"),
+                     (server, "_open_run_log"), (server.studio_queue, "pause"), (server.captions, "unload"),
+                     (server.studio, "stop_worker"), (helpers, "share_stop_all"), (helpers, "share_cache_plan")):
+        monkeypatch.setattr(obj, key, lambda *a, **kw: None)
+    monkeypatch.setattr(server.studio, "generating", lambda: False)
+    monkeypatch.setattr(server.studio, "holding_gpu", lambda: False)
+    monkeypatch.setattr(server.studio, "status", lambda: {})
+    monkeypatch.setattr(server.captions, "status", lambda: {"state": "idle"})
+    monkeypatch.setattr(server, "_studio_samples", lambda d: {})
+    monkeypatch.setattr(server.studio, "plan", lambda *a, **kw: (dict(use_checkpoint_sampling=True), None, "", []))
+    monkeypatch.setattr(server, "_studio_queue_busy", lambda: "")
+    monkeypatch.setattr(tools, "queue_profile", lambda name, fn, enqueue: pending.append((fn, enqueue)))
+    monkeypatch.setattr(tools, "run_profile", lambda j, ticket: jobs.append(j))
+    monkeypatch.setattr(server, "_run_stages", lambda *args: launched.append(args))
+    result = server._start_one("krea2", run["values"], run["image_folder"], resume, None, "", None, "")
+    assert result["ok"] and len(pending) == 1 and pending[0][1] is True
+    ticket = threading.Event()
+    dispatch = pending[0][0]
+    assert "training" in dispatch(ticket)
+    assert not jobs
+    run.update(result="paused")
+    with pytest.raises(ValueError, match="did not finish"):
+        dispatch(ticket)
+    run.update(result="finished")
+    dispatch(ticket)
+    assert len(jobs) == 1
+    job = jobs[0]
+    assert job["size"] == 768 and job["auto"]["depth"] == "deep"
+    assert job["auto"]["version"] == 3 and job["auto"]["two_way"] and job["auto"]["vision"]
+    assert len(job["auto"]["scenes"]) == 16 and job["auto"]["audit_start"] == 10
+    assert job["auto"]["epoch"] == 2 and job["auto"]["strength"] == 1.2

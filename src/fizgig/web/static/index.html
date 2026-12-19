@@ -1314,7 +1314,7 @@
               LoRA) and which cause bleed, and how much rank it really uses. Studio shows every report inline when it loads the same LoRA.</p>
           </div>
           <div id="pfAuto" class="section-card accent-card">
-            <div class="card-title">Krea 2 Auto Profiler V2 <span class="run-badge" id="pfAutoBadge"></span></div>
+            <div class="card-title">Krea 2 Auto Profiler V3 <span class="run-badge" id="pfAutoBadge"></span></div>
             <div class="card-content">
               <div class="field-hint">Find the strongest prompt match that keeps the subject recognizable. Compare the original against new strengths and block settings on fresh scenes.</div>
               <fieldset id="pfV2Settings">
@@ -1326,6 +1326,11 @@
                   </span>
                   <label>Size <select id="pfAutoSize"><option value="768">768 px</option><option value="1024">1024 px</option></select></label>
                   <label>Search <select id="pfV2Depth"><option value="quick">Quick</option><option value="deep">Deep</option><option value="ultimate">Ultimate</option></select></label>
+                </div>
+                <div class="pf-auto-line" id="pfV3Recover" hidden>
+                  <label>Interrupted profiles <select id="pfV3Interrupted"></select></label>
+                  <button id="pfV3Restore" class="btn btn-sm">Restore setup</button>
+                  <span class="field-hint">Review the settings and press Start to resume matching frames.</span>
                 </div>
                 <div id="pfAutoPick" class="pf-auto-line"></div>
                 <div id="pfV2File" hidden>
@@ -1353,19 +1358,26 @@
                   <label><input type="checkbox" id="pfV2TwoWay" checked> Two-way prompt tests</label>
                   <span class="field-hint">Render both versions of each validation pair with the same seed to check that the image changes as requested.</span>
                 </div>
+                <div class="pf-auto-line">
+                  <label><input type="checkbox" id="pfV3Vision" checked> Vision double-check</label>
+                  <label><input type="checkbox" id="pfV3Resume" checked> Resume matching work</label>
+                </div>
+                <span class="field-hint">Final picks face new scenes and seeds. The local vision model checks each detail twice with the choices reversed. Resume reuses completed frames from an interrupted run with matching settings and files.</span>
                 <details id="pfV2Tests">
                   <summary>Review and edit test prompts</summary>
                   <p class="field-hint">Use 4 to 10 lines without the trigger. The first two guide the search. The rest test the finalists. Use {subject} for the prompt subject. After | add a version with one detail changed. Both are scored. With two-way tests on, both are rendered from line 3 onward.</p>
                   <textarea id="pfV2Prompts" rows="8" maxlength="8000" spellcheck="false" aria-label="Test prompts"></textarea>
                   <div class="pf-auto-line">
                     <button class="btn btn-sm" id="pfV2Default">Use defaults</button>
+                    <button class="btn btn-sm" id="pfV3Challenge">10-scene challenge</button>
                     <button class="btn btn-sm" id="pfV2Save">Save prompts on this device</button>
                     <button class="btn btn-sm" id="pfV2Restore">Load saved prompts</button>
                     <span class="field-hint" id="pfV2Saved" aria-live="polite"></span>
                   </div>
                 </details>
               </fieldset>
-              <div class="field-hint">OpenCLIP estimates scene fit. Check the pictures for precise details. If strength alone wins, keep the original and use the recommended strength. Only passing block changes get a new file.</div>
+              <div class="field-hint">Review exact details in the pictures. Only passing changes can earn Balanced, Identity Max or Creative. A strength-only result uses the original file.</div>
+              <progress id="pfV3Meter" hidden aria-label="Auto Profiler progress"></progress>
               <div class="pf-auto-line">
                 <button id="pfAutoStart" class="btn btn-primary" disabled>Start Auto Profiler</button>
                 <button id="pfAutoStop" class="btn" hidden>Cancel</button>
@@ -1373,6 +1385,7 @@
                 <span id="pfAutoStatus" class="field-hint" aria-live="polite"></span>
               </div>
               <div id="pfAutoResult"></div>
+              <details id="pfV3History" hidden><summary>Recent comparisons</summary><div id="pfV3Reports"></div></details>
             </div>
           </div>
           <div class="section-card">

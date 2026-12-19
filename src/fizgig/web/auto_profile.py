@@ -38,6 +38,12 @@ def _selection(data, root, name):
             and epoch in calibration.get("completed", []) and 0 < scale <= 2):
         row, path, _ = available[epoch]
         return row, path, scale, "Calibrated Turbo"
+    if data.get("objective") == "protected":
+        from fizgig.krea2.intelligence import point, shortlist
+        picks = shortlist([point(e, scores) for e, (_, _, scores) in available.items()])
+        if picks:
+            row, path, _ = available[picks[0]["epoch"]]
+            return row, path, 1., "Protected Turbo at 1.00"
     row, path, _ = max(available.values(), key=lambda p: (p[2]["face"], p[2]["clip"]))
     return row, path, 1., "Best Turbo likeness at 1.00"
 
@@ -97,7 +103,8 @@ def sources(records):
             continue
         seen.add(report)
         values = rec.get("values") or {}
-        upcoming = rec.get("result") == "running" and (values.get("KREA2_SCORE") or values.get("KREA2_CALIBRATE"))
+        upcoming = rec.get("result") == "running" and any(values.get("KREA2_" + key) for key in
+                                                          ("SCORE", "CALIBRATE", "SMART", "OVERNIGHT"))
         if not upcoming and not report.is_file():
             continue
         item = dict(id=rec["id"], name=name, state=rec.get("result"))
@@ -148,6 +155,81 @@ SUITES = {
 }
 
 
+# Full prompts keep the two search tasks separate from the eight remaining dimensions.
+CHALLENGES = {
+    "person": [
+        "a photo of a {subject} in a denim jacket | a photo of a {subject} in a silk blouse",
+        "a {subject} holding a red book | a {subject} holding a blue book",
+        "a laughing {subject} in a cafe | a frowning {subject} in a cafe",
+        "a side profile photo of a {subject} outdoors | a front-facing photo of a {subject} outdoors",
+        "a close-up photo of a {subject} at a pier | a waist-up photo of a {subject} at a pier",
+        "a portrait of a {subject} in a snowy park | a portrait of a {subject} at a sunny beach",
+        "a photo of a {subject} lit by candles | a photo of a {subject} lit by bright daylight",
+        "a {subject} painting a canvas | a {subject} playing a violin",
+        "a {subject} wearing a straw hat | a {subject} wearing a knitted wool cap",
+        "an oil painting of a {subject} | a studio photograph of a {subject}",
+    ],
+    "object": SUITES["object"] + [
+        "a {subject} in a white room | a {subject} in a purple room",
+        "a {subject} in a pencil drawing | a {subject} in a photograph",
+        "a {subject} under a spotlight | a {subject} in diffuse daylight",
+        "a close view of a {subject} on grass | a wide view of a {subject} on grass",
+    ],
+    "style": SUITES["style"] + [
+        "a tiny orange robot | a giant orange robot",
+        "a man holding a map | a man holding a camera",
+        "a close-up view of a flower | a wide field of flowers",
+        "a village street in heavy rain | a village street in bright sunlight",
+    ],
+}
+
+
+# Supplemental scenes stay outside adaptive search and finalist selection.
+AUDIT = {
+    "person": [
+        ("Accessories", "a portrait of a {subject} wearing a red scarf", "a portrait of a {subject} wearing a blue scarf"),
+        ("Expression", "a close-up of a smiling {subject}", "a close-up of a serious {subject}"),
+        ("Lighting", "a photo of a {subject} in soft morning sun", "a photo of a {subject} in neon light at night"),
+        ("Style", "a watercolor portrait of a {subject}", "a realistic photograph of a {subject}"),
+        ("Framing", "a close-up of a {subject} outdoors", "a waist-up photo of a {subject} outdoors"),
+        ("Setting", "a {subject} in a music studio", "a {subject} in a greenhouse"),
+    ],
+    "object": [
+        ("Setting", "a {subject} in a garden", "a {subject} in a kitchen"),
+        ("Lighting", "a {subject} in warm orange light", "a {subject} in cool blue light"),
+        ("Material", "a {subject} on a glass shelf", "a {subject} on a brick shelf"),
+        ("Style", "a sketch of a {subject}", "a studio photo of a {subject}"),
+        ("Framing", "a {subject} in the distance", "a close-up of a {subject}"),
+        ("View", "a {subject} seen from above", "a {subject} seen from the side"),
+    ],
+    "style": [
+        ("Color", "a violet bicycle", "a green bicycle"),
+        ("Weather", "a lighthouse during a storm", "a lighthouse in calm sunshine"),
+        ("Content", "a child-sized toy train on a table", "a toy airplane on a table"),
+        ("Lighting", "a street market in moonlight", "a street market in daylight"),
+        ("Action", "a horse jumping over a fence", "a horse grazing beside a fence"),
+        ("Setting", "a car on a coastal highway", "a car on a desert highway"),
+    ],
+}
+
+
+def add_audit(spec, seen):
+    """Use fresh non-overlapping test descriptions for the locked selection."""
+    start = spec["audit_start"] = len(spec["scenes"])
+    needed = {"quick": 2, "deep": 3, "ultimate": 4}[spec["depth"]]
+    for category, a, b in AUDIT[spec["kind"]]:
+        first, second = (t.replace("{subject}", spec["subject"]) for t in (a, b))
+        if any(" ".join(t.casefold().split()) in seen or
+               re.search(r"(?<!\w)" + re.escape(spec["trigger"]) + r"(?!\w)", t, re.I) for t in (first, second)):
+            continue
+        index = len(spec["scenes"])
+        spec["scenes"].extend([dict(prompt=first, contrast=second, category=category),
+                               dict(prompt=second, contrast=first, reverse_of=index, category=category)])
+        if len(spec["scenes"]) - start == 2 * needed:
+            return
+    raise ValueError("Too many prompts overlap the independent tests. Change a few descriptions.")
+
+
 def configure(job, options):
     """V2 takes local test descriptions. A blank line never counts as a test."""
     if not isinstance(options, dict):
@@ -165,7 +247,8 @@ def configure(job, options):
     text = options.get("prompts") or "\n".join(SUITES[kind])
     if not isinstance(text, str) or len(text) > 8000:
         raise ValueError("Enter up to 8,000 characters of test prompts.")
-    if kind == "object" and "{subject}" in text and not str(options.get("subject") or "").strip():
+    if (kind == "object" and ("{subject}" in text or options.get("version") == 3)
+            and not str(options.get("subject") or "").strip()):
         raise ValueError("Name the object or character to use for {subject}.")
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     if not 4 <= len(lines) <= 10:
@@ -191,6 +274,9 @@ def configure(job, options):
             raise ValueError("Add an alternative after | on a validation line (3 or later), or turn off two-way tests.")
         scenes.extend(reverse)
     spec.update(version=2, kind=kind, depth=depth, scenes=scenes, two_way=two_way, subject=subject)
+    if options.get("version") == 3:
+        spec.update(version=3, resume=options.get("resume", True) is True, vision=options.get("vision", True) is True)
+        add_audit(spec, seen)
     return job
 
 
@@ -220,3 +306,66 @@ def standalone(options, size):
     spec = dict(source=path.name, epoch=None, trigger=trigger, strength=scale)
     return configure(dict(family="krea2", mode="auto", size=size, lora=str(path),
                           baselines=list(map(str, paths)), auto=spec), options)
+
+
+def recent(folder):
+    """Read a bounded list of completed local sidecars, including profile collections one level down."""
+    root = Path(folder).resolve()
+    result = []
+    try:
+        paths = sorted((*root.glob("*_auto_*.json"), *root.glob("*/*_auto_*.json")),
+                       key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError:
+        return result
+    for path in paths[:24]:
+        try:
+            page = path.with_suffix(".html")
+            if (not page.is_file() or not page.resolve().is_relative_to(root) or
+                    not path.resolve().is_relative_to(root) or path.stat().st_size > 8_000_000):
+                continue
+            data = json.loads(path.read_text(encoding="utf8"))
+            auto = data["auto_profile"]
+            if data["architecture"] != "krea2" or data["html_report"] != page.name:
+                continue
+            result.append(dict(path=str(page), name=data["lora_name"], created=data["created"],
+                               version=auto.get("version", 1), renders=auto["renders"],
+                               changed=bool(auto["exports"]), use_at=auto.get("use_at", auto["strength"])))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+        if len(result) >= 8:
+            break
+    return result
+
+
+def interrupted(folder):
+    """Expose only form fields. The server resolves the full job again when Start is pressed."""
+    root = Path(folder).resolve()
+    result = []
+    try:
+        candidates = sorted((root / "Krea2-Resume").glob("*/state.json"), key=lambda p: p.stat().st_mtime,
+                            reverse=True)
+    except OSError:
+        return []
+    keys = ("name", "size", "run", "prompts", "depth", "kind", "subject", "vision", "two_way")
+    for path in candidates:
+        try:
+            if not path.resolve().is_relative_to(root) or path.stat().st_size > 128_000:
+                continue
+            record = json.loads(path.read_text(encoding="utf8"))
+            if record.get("state") != "incomplete" or record["fingerprint"][:16] != path.parent.name:
+                continue
+            setup = record["setup"]
+            item = {k: setup[k] for k in keys}
+            if item["size"] not in (768, 1024) or item["kind"] not in SUITES or item["depth"] not in (
+                    "quick", "deep", "ultimate"):
+                continue
+            if not item["run"]:
+                if not isinstance(setup["photos"], list) or not 1 <= len(setup["photos"]) <= 12:
+                    continue
+                item.update({k: setup[k] for k in ("photos", "trigger", "lora", "strength")})
+            result.append(item)
+        except (KeyError, ValueError, OSError, AttributeError, TypeError):
+            continue
+        if len(result) == 8:
+            break
+    return result

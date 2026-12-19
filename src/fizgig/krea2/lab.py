@@ -10,6 +10,7 @@ from statistics import mean
 from PIL import Image, ImageOps
 
 from fizgig.dataset.masks import is_mask_file
+from fizgig.krea2 import intelligence as iq
 from fizgig.krea2.identity import face_view, tradeoff, view_scores
 
 log = logging.getLogger(__name__)
@@ -88,8 +89,16 @@ class Scorer(Clip):
         super().__init__()
 
     def measure(self, paths, prompts):
+        import numpy as np
         import torch
-        points = []
+        samples, points = [], []
+        def small(photo):
+            return np.asarray(photo.convert("RGB").resize((32, 32), Image.Resampling.BOX), dtype=np.float32) / 255
+        if not hasattr(self, "_thumbnails"):
+            self._thumbnails = []
+            for filename, _, _ in getattr(self, "sources", ()):
+                with Image.open(filename) as ref:
+                    self._thumbnails.append(small(ImageOps.exif_transpose(ref)))
         with torch.inference_mode():
             for index, (path, prompt) in enumerate(zip(paths, prompts, strict=True), 1):
                 with Image.open(path) as photo:
@@ -99,20 +108,24 @@ class Scorer(Clip):
                         raise ValueError(f"Prompt {index}: no usable face in {Path(path).name}.")
                     if details["count"] != 1:
                         raise ValueError(f"Prompt {index}: found {details['count']} faces. Use a single subject.")
+                    samples.append(small(rgb))
                     x = self.preprocess(rgb).unsqueeze(0)
                 image = self.model.encode_image(x, normalize=True)
                 if prompt not in self.text_features:
                     if len(self.text_features) >= 64:
                         self.text_features.pop(next(iter(self.text_features)))
-                    self.text_features[prompt] = self.model.encode_text(self.tokenize([prompt]), normalize=True)
+                    sections = iq.clip_sections(prompt, self.tokenize) if getattr(self, "protected", False) else [prompt]
+                    self.text_features[prompt] = self.model.encode_text(self.tokenize(sections), normalize=True)
+                similarities = (image * self.text_features[prompt]).sum(dim=-1)
                 points.append({"face": mean(float(face @ ref) for ref in self.references),
-                               "clip": float((image * self.text_features[prompt]).sum()),
+                               "clip": float(similarities.mean()), "sections": int(similarities.numel()),
                                "view": face_view(details.get("landmarks"))})
         a, b = mean(p["face"] for p in points), mean(p["clip"] for p in points)
         if not math.isfinite(a + b):
             raise ValueError("Non-finite validation score")
         return {"face": a, "clip": b, "balance": 0.5 * a + b,
-                "per_prompt": points, "views": view_scores(points)}
+                "per_prompt": points, "views": view_scores(points),
+                "repeat_warning": iq.repeated(samples, self._thumbnails)}
 
 
 def comparison(raw, turbo, dest):
@@ -129,8 +142,10 @@ def comparison(raw, turbo, dest):
 
 
 class Lab:
-    def __init__(self, output, name, flags, folder, start, settings, raw_every=None, identity_first=False):
+    def __init__(self, output, name, flags, folder, start, settings, raw_every=None, identity_first=False,
+                 trigger=""):
         self.identity_first = identity_first
+        self.smart, self.trigger = "smart" in flags, trigger
         # Old CLI launches omit the interval and keep the full paired sweep.
         self.raw_every = raw_every if "pair" in flags else None
         self.turbo_first = self.raw_every is not None
@@ -143,7 +158,7 @@ class Lab:
         self.disabled = False
         self.stop = False
         self.report = {"name": name, "settings": settings, "profile": [], "checks": []}
-        self.report["objective"] = "identity" if identity_first else "balance"
+        self.report["objective"] = "protected" if self.smart else "identity" if identity_first else "balance"
         if "pair" in flags:
             self.report["raw_every"] = self.raw_every
         self._pending = None
@@ -182,6 +197,7 @@ class Lab:
                     self.report.pop(key, None)
         self.report.update(primary)
         if not rows or "signature" not in rows[-1]:
+            self.report.update(health={}, modes={}, calibrated={}, divergent=False)
             return
         signature = rows[-1]["signature"]
         modes, calibrated = {}, {}
@@ -204,7 +220,21 @@ class Lab:
                       for point in r.get("grid", {}).get(mode, [])
                       if "face" in point and point["strength"] in self._tested(r["epoch"])]
             if points:
-                calibrated[mode] = max(points, key=lambda p: (p["face"], p["clip"]))
+                if self.smart:
+                    winner = iq.calibrated(points)
+                    if winner:
+                        calibrated[mode] = winner
+                else:
+                    calibrated[mode] = max(points, key=lambda p: (p["face"], p["clip"]))
+        signals = {mode: iq.health(rows, mode) for mode in modes}
+        self.report["health"] = signals
+        if self.smart:
+            for mode, signal in signals.items():
+                if signal:
+                    modes[mode].update(best=signal["recommended"], declining=signal["declining"])
+            active = modes.get("turbo") or modes.get("raw")
+            if active:
+                self.report.update(best=active["best"], declining=active["declining"])
         self.report.update(modes=modes, calibrated=calibrated,
                            divergent=len({m["best"] for m in modes.values()}) > 1)
         if self.turbo_first:
@@ -242,7 +272,14 @@ class Lab:
                 face = mean(modes[m]["face"] for m in self.sweep_modes)
                 clip = mean(modes[m]["clip"] for m in self.sweep_modes)
                 candidates.append((face, clip, row, path))
-        picks = sorted(candidates, key=lambda c: (c[0], c[1]), reverse=True)[:3]
+        if self.smart:
+            points = [iq.joint(r["epoch"], [r["modes"][m] for m in self.sweep_modes])
+                      for _, _, r, _ in candidates]
+            state["shortlist"] = iq.shortlist(points)
+            by_epoch = {p[2]["epoch"]: p for p in candidates}
+            picks = [by_epoch[p["epoch"]] for p in state["shortlist"]]
+        else:
+            picks = sorted(candidates, key=lambda c: (c[0], c[1]), reverse=True)[:3]
         if not picks:
             state.update(status="skipped", reason="No saved checkpoints with the required scores for this recipe.")
             self.write()
@@ -326,6 +363,11 @@ class Lab:
                 row.setdefault("grid_errors", {})[mode] = str(exc)[:240]
                 log.warning("[Krea 2 Lab] %s strength sweep failed: %s", mode, exc)
             points.sort(key=lambda p: p["strength"])
+        if self.smart:
+            for mode in self.sweep_modes:
+                for point in row.get("grid", {}).get(mode, []):
+                    if "face" in point:
+                        point["guard"] = iq.strength_check(row["modes"][mode], point)
         return True
 
     def evaluate(self, epoch, paths, prompts, recipe, turbo, raw_render):
@@ -367,8 +409,15 @@ class Lab:
                     import torch
                     with torch.random.fork_rng(devices=[]):
                         self.scorer = Scorer(self.folder)
+                        self.scorer.protected = self.smart
                 self.report["references"] = self.scorer.names
-                sig = json.dumps([recipe, prompts, self.scorer.sources], sort_keys=True)
+                if self.smart:
+                    prompts = [iq.scoring_text(text, self.trigger) for text in prompts]
+                    if not all(prompts):
+                        raise ValueError("Add a description beyond the trigger in every scored prompt.")
+                    row["scoring_text"] = prompts
+                sig = json.dumps([recipe, prompts, self.scorer.sources] + (["protected-2"] if self.smart else []),
+                                 sort_keys=True)
                 row["signature"] = hashlib.sha256(sig.encode()).hexdigest()[:16]
                 for mode, images in candidates.items():
                     try:

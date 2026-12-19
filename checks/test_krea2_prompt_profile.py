@@ -264,3 +264,77 @@ def test_two_way_retries_both_directions(options, tmp_path):
     for rows in [data["original"]] + [t["rows"] for t in data["trials"] if "rows" in t]:
         assert {r["seed"] for r in rows if r["scene"] in (2, 6)} == {107919}
         assert {r["seed"] for r in rows if r["scene"] not in (2, 6)} == {7919}
+
+
+class Judge:
+    def __init__(self, bad=False):
+        self.bad = bad
+        self.calls = 0
+
+    def check(self, image, scene):
+        self.calls += 1
+        return "alternative" if self.bad and self.calls > 4 else "match"
+
+
+def v3_job(options, tmp_path):
+    job = web.standalone(dict(options, version=3, two_way=True, kind="style"), 768)
+    model = tmp_path / "test.safetensors"
+    model.write_bytes(b"fixed")
+    job.update(profiles_dir=str(tmp_path), plan={"dit_path": str(model)}, export_root=str(tmp_path / "files"))
+    return job
+
+
+@pytest.mark.parametrize("bad", [True, False])
+def test_v3_release_requires_fresh_scenes_and_vision(options, tmp_path, bad):
+    from fizgig.families.block_profile import write_report
+    job = v3_job(options, tmp_path)
+    engine = Engine(job["lora"])
+    engine.encode = lambda texts, size: None
+    stats = dict(rank_for={.9: 2, .95: 2, .99: 2}, max_rank=2, modules=3, retained={2: 1.},
+                 blocks={k: dict(norm=1., retained={2: 1.}) for k in engine.primary_block_ids})
+    judge = Judge(bad)
+    data = pp.optimize(engine, job, stats, lambda d, n, m: None, None, Score("blocks"), judge)
+    assert data["audit_start"] == 10
+    assert judge.calls >= 8
+    valid = {r["scene"] for r in data["original"]}
+    audit = data["audit"]["runs"]
+    assert {r["scene"] for r in audit[0]["rows"]}.isdisjoint(valid)
+    assert not {r["seed"] for r in audit[0]["rows"]} & {r["seed"] for r in data["original"]}
+    assert data["telemetry"]["generated"] == data["renders"]
+    assert bool(data["exports"]) != bad
+    if bad:
+        assert "reason" in data
+    else:
+        assert len(data["exports"]) == 1
+        assert set(data["exports"][0]["roles"]) == {"Balanced", "Identity Max", "Creative"}
+    _, path = write_report(get("krea2"), job["lora"], stats, None, str(tmp_path / "check.html"), {}, auto=data)
+    assert not any("base64" in ln for ln in Path(path).read_text("utf8").splitlines())
+    assert not list(tmp_path.rglob("*.pending"))
+
+
+def test_resume_only_matching_job(options, tmp_path):
+    job = v3_job(options, tmp_path)
+    engine = Engine(job["lora"])
+    engine.encode = lambda texts, size: None
+    stats = dict(blocks={k: dict(norm=1.) for k in engine.primary_block_ids})
+    def stop(d, n, label):
+        if d == 6:
+            raise InterruptedError()
+    with pytest.raises(InterruptedError):
+        pp.optimize(engine, job, stats, stop, None, Score("blocks"), Judge())
+    from fizgig.krea2.profile_journal import Journal
+    restored = web.interrupted(tmp_path)
+    assert len(restored) == 1 and restored[0]["kind"] == "style"
+    match = web.standalone(dict(restored[0], version=3), restored[0]["size"])
+    assert match["auto"] == job["auto"]
+    previous = Journal(job).fingerprint
+    assert previous != Journal(dict(job, size=1024)).fingerprint
+    assert previous != Journal(dict(job, settings={"cfg": 1.5})).fingerprint
+    frame = next(path for path in Journal(job).directory.glob("*.json") if path.name != "state.json")
+    frame.write_text("{broken")
+    engine.events.clear()
+    data = pp.optimize(engine, job, stats, lambda *args: None, None, Score("blocks"), Judge())
+    assert data["telemetry"]["cache_hits"] == 5
+    assert len(engine.events) == data["renders"] - 5
+    assert data["exports"]
+    assert Journal(job).previous is None

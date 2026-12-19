@@ -22,6 +22,7 @@ def _job():
 
 
 _J = {"extract": _job(), "profile": _job()}
+_overnight = []  # bounded by the training queue, local to this app session
 
 
 def families(kind="extract"):
@@ -127,11 +128,16 @@ def _follow(kind, proc, cleanup=None):
             j["error"] = "Stopped." if stopped else (j["log"][-1] if j["log"] else f"exit code {code}")
         j["log"].append(f"Done in {time.time() - j['started']:.0f} s." if ok else
                         "Stopped." if stopped else f"The {'profile' if kind == 'profile' else 'extraction'} failed.")
+        if kind == "profile":
+            _next_profile()
 
 
 def status(kind="extract"):
     with _lock:
-        return {k: _J[kind][k] for k in ("state", "log", "progress", "text", "output", "outputs", "error", "result")}
+        result = {k: _J[kind][k] for k in ("state", "log", "progress", "text", "output", "outputs", "error", "result")}
+        if kind == "profile" and _overnight:
+            result["queued"] = [name for name, _ in _overnight]
+        return result
 
 
 def holding_gpu():
@@ -142,6 +148,8 @@ def holding_gpu():
 def stop(kind):
     with _lock:
         j = _J[kind]
+        if kind == "profile":
+            _overnight.clear()
         if j["state"] == "waiting":
             j["ticket"].set()
             j.update(state="stopped", text="Cancelled.")
@@ -264,13 +272,22 @@ def _run_sample_prompt(lora, trig):
     return first, bare
 
 
-def queue_profile(name, dispatch):
-    """A one-shot wait. It never claims GPU memory or delays training while waiting."""
-    ticket = threading.Event()
+def queue_profile(name, dispatch, *, enqueue=False):
+    """Keep pending automatic jobs behind the current profile. Training still has priority."""
     with _lock:
-        if _J["profile"]["state"] in ("running", "waiting"):
+        if _J["profile"]["state"] in ("running", "waiting") and not enqueue:
             raise ValueError("A profile is already running or waiting.")
-        job = _J["profile"] = {**_job(), "state": "waiting", "text": "Checking " + name, "ticket": ticket}
+        _overnight.append((name, dispatch))
+        _next_profile()
+
+
+def _next_profile():
+    """Called with _lock held. Dispatch runs on a separate thread after the lock is released."""
+    if not _overnight or _J["profile"]["state"] in ("running", "waiting"):
+        return
+    name, dispatch = _overnight.pop(0)
+    ticket = threading.Event()
+    job = _J["profile"] = {**_job(), "state": "waiting", "text": "Checking " + name, "ticket": ticket}
 
     def wait():
         try:
@@ -285,6 +302,7 @@ def queue_profile(name, dispatch):
             with _lock:
                 if not ticket.is_set():
                     job.update(state="failed", error=str(exc), text="Auto Profiler could not start.")
+                    _next_profile()
 
     threading.Thread(target=wait, daemon=True).start()
 

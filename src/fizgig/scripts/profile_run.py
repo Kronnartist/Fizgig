@@ -77,7 +77,7 @@ def main(job_path):
         stats = weight_stats(desc, lora)
         labels = {b.id: b.label for g in desc.load_driver().block_map() for b in g.blocks}
         if mode != "weights":
-            v2 = mode == "auto" and job["auto"].get("version") == 2
+            v2 = mode == "auto" and job["auto"].get("version") in (2, 3)
             if v2:
                 from fizgig.krea2 import prompt_profile
                 live.update("Checking references and preparing the local prompt scorer")
@@ -100,11 +100,22 @@ def main(job_path):
                 raise ValueError("Choose a Krea 2 LoRA. Model EQ files use a different strength scale.")
             if mode == "auto":
                 from fizgig.krea2.auto_profile import optimize
-                t0 = time.time()
+                t0 = time.monotonic()
+                fresh = 0
 
                 def auto_progress(done, total, stage):
-                    eta = (time.time() - t0) * (total - done) / done
-                    message = f"{stage} | {done}/{total} | about {int(eta // 60)}m {int(eta % 60)}s left"
+                    nonlocal t0, fresh
+                    message = f"{stage} | {done}/{total}"
+                    if stage.startswith("Resumed |"):
+                        t0 = time.monotonic()
+                        fresh = 0
+                    elif done < total:
+                        fresh += 1
+                        if fresh == 1:
+                            t0 = time.monotonic()
+                        else:
+                            eta = (time.monotonic() - t0) * (total - done) / (fresh - 1)
+                            message += f" | about {int(eta // 60)}m {int(eta % 60)}s of rendering left"
                     live.update(message, done, total)
                     out("P", done=done, total=total, text=message)
 
@@ -186,7 +197,7 @@ def main(job_path):
             lines.append(f"  {l}: {', '.join(parts)}. {vd[w][1]}.")
     out("DONE", report=html, sidecar=sidecar, lines=lines,
         auto={k: auto.get(k) for k in ("epoch", "strength", "renders", "exports", "reason",
-                                     "use_at", "source", "winner", "version")} if auto else None)
+                                     "use_at", "source", "winner", "version", "recommendations", "telemetry")} if auto else None)
 
 
 if __name__ == "__main__":

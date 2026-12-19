@@ -926,6 +926,8 @@ class _AdaFace:
             h, w = bgr.shape[:2]
             x1, y1, x2, y2 = (int(v) for v in f.bbox)
             bbox = (max(0, x1), max(0, y1), min(w, x2), min(h, y2))
+            if details is not None:
+                details["box"] = [coord / extent for coord, extent in zip(bbox, (w, h, w, h))]
         return np.asarray(emb, dtype=np.float32), bbox
 
 

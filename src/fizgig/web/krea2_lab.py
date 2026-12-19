@@ -190,6 +190,9 @@ def reports(records):
             for row in data["checks"]:
                 if "pair" in row:
                     row["pair"] = str(root / f"pair-{int(row['epoch']):06d}.png")
+            if "health" not in data:
+                from fizgig.krea2.intelligence import health
+                data["health"] = {mode: health(data["checks"], mode) for mode in ("turbo", "raw")}
             data["result"] = rec.get("result")
             result.append(data)
         except (OSError, ValueError, KeyError, TypeError):

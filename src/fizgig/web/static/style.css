@@ -3394,3 +3394,19 @@ label[title]:has(.tip-mark) { cursor: help; }
 .k2-photo img {height:155px; object-fit:contain}
 .k2-photo label {display:flex; justify-content:space-between; cursor:pointer; margin-top:6px}
 .k2-photo input {flex-shrink:0}
+
+/* Krea 2 matched validation */
+.k2-health {padding:16px; margin:12px 0; border-radius:12px; background:rgba(116,149,203,.065); border:1px solid var(--border)}
+.k2-health-head,.k2-shortlist {display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between}
+.k2-health-state {color:#61d4bc; font-size:12px; background:rgba(62,191,165,.11); padding:5px 10px; border-radius:15px}
+.k2-health-state.caution {color:#efbc78; background:rgba(239,188,120,.12)}
+.k2-health-scores,.k2-shortlist {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr)); gap:10px; margin:12px 0}
+.k2-signal,.k2-shortlist>div {display:grid; gap:6px; border:1px solid var(--border); border-radius:8px; padding:10px 12px; min-width:0}
+.k2-signal svg {width:100%; max-height:84px}
+.k2-signal strong {font-size:20px; font-variant-numeric:tabular-nums}
+.k2-health small,.k2-health p {color:var(--text-secondary); line-height:1.5}
+.k2-health p {margin:8px 0 0}
+#pfV3History {max-height:200px; overflow:auto}
+#pfV3History a {display:block; color:var(--accent); margin:8px 0; overflow-wrap:anywhere}
+#pfV3Meter {width:100%; height:9px; accent-color:#54cdb5}
+#pfAutoResult code {display:block; white-space:normal; margin:5px 0}

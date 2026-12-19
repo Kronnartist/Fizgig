@@ -80,7 +80,10 @@ class Scorer:
                 if not background:
                     embedding = None
         similarity = float((self.reference @ embedding).mean()) if embedding is not None else None
-        return dict(prompt=prompt, margin=margin, similarity=similarity, view=view, background=background)
+        result = dict(prompt=prompt, margin=margin, similarity=similarity, view=view, background=background)
+        if self.face and info.get("box"):
+            result["box"] = info["box"]
+        return result
 
 
 def complete(row, scene):
@@ -125,7 +128,7 @@ def responses(rows, scenes):
     return pairs
 
 
-def compare(original, candidate, scenes):
+def compare(original, candidate, scenes, *, start=0, require_gain=True):
     """Strict validation on matched prompt/seed pairs. Neither subject gain nor bleed buys a prompt loss."""
     def keys(rows):
         return [(r["scene"], r["seed"], r["plain"]) for r in rows]
@@ -146,12 +149,12 @@ def compare(original, candidate, scenes):
         if why not in reasons:
             reasons.append(why)
 
-    if any("reverse_of" in scene for scene in scenes):
+    if any("reverse_of" in scene for scene in scenes[start:]):
         old_response, new_response = responses(original, scenes), responses(candidate, scenes)
         seeds = defaultdict(set)
         for row in original:
             seeds[row["scene"]].add(row["seed"])
-        for i, scene in enumerate(scenes):
+        for i, scene in enumerate(scenes[start:], start):
             if "reverse_of" in scene and (not seeds[i] or seeds[i] != seeds[scene["reverse_of"]]):
                 return invalid
         if not new_response or new_response.keys() != old_response.keys():
@@ -182,7 +185,7 @@ def compare(original, candidate, scenes):
         fail("Subject fidelity fell")
     if delta["bleed"] > .01:
         fail("More resemblance without the trigger")
-    if delta["prompt"] < .002 and delta["similarity"] < .005 and delta.get("margin", 0) < .004:
+    if require_gain and delta["prompt"] < .002 and delta["similarity"] < .005 and delta.get("margin", 0) < .004:
         fail("Change too small")
     return dict(passed=not reasons, reasons=reasons, delta=delta)
 
@@ -246,8 +249,21 @@ def _variants(probes, trials, base, norms, scale, index, count):
 
 
 
-def optimize(engine, job, stats, progress, live, scorer=None):
-    """Run in the normal Studio worker. Only the best reloaded candidate may be published."""
+def optimize(engine, job, stats, progress, live, scorer=None, judge=None):
+    """Run in the normal Studio worker. Closing an interrupted run preserves its journal."""
+    from fizgig.krea2.profile_runtime import Runtime
+    data = dict(job["auto"])
+    runtime = Runtime(engine, job, data)
+    completed = False
+    try:
+        result = _search(engine, job, stats, progress, live, scorer, judge, data, runtime)
+        completed = not result.get("retry")
+        return result
+    finally:
+        runtime.close(completed)
+
+
+def _search(engine, job, stats, progress, live, scorer, judge, data, runtime):
     from fizgig.families.workbench import PRIMARY
 
     spec, size = job["auto"], job["size"]
@@ -262,14 +278,18 @@ def optimize(engine, job, stats, progress, live, scorer=None):
     scorer = scorer or Scorer(job)
     engine.turbo_preview = False
     engine.int8_attention = False
-    engine.encode([text for scene in scenes for text in
-                   (f"{trigger}, {scene['prompt']}", scene["prompt"])], size=(size, size))
+    stop = spec.get("audit_start", len(scenes))
+    runtime.prepare([text for scene in scenes for text in
+                     (f"{trigger}, {scene['prompt']}", scene["prompt"])], size)
     grid = strength_grid(scale)
     screening = [(i, seed) for i in (0, 1) for seed in search]
-    validation = [(i, seed) for i in range(2, len(scenes)) for seed in test]
-    total = (1 + len(groups) + len(grid) + rounds * per_round) * len(screening) + 2 * len(validation) * (1 + limit)
+    controls = [(i, search[0]) for i in (0, 1)] if runtime.active and spec["depth"] == "ultimate" else []
+    validation = [(i, seed) for i in range(2, stop) for seed in test]
+    total = (1 + len(groups) + len(grid) + rounds * per_round) * (len(screening) + len(controls)) + 2 * len(validation) * (1 + limit)
     probes, trials, thumbs = [], [], {}
-    data = dict(**spec, size=size, model=Path(job["plan"]["dit_path"]).name, renders=0, exports=[],
+    audit_cost = 2 * (len(scenes) - stop) * (2 if spec["depth"] == "ultimate" else 1)
+    total += audit_cost * (1 + limit)
+    data.update(size=size, model=Path(job["plan"]["dit_path"]).name, renders=0, exports=[],
                 probes=probes, trials=trials, thumbs=thumbs, references=scorer.views, use_at=scale)
     originals = {}
 
@@ -280,38 +300,154 @@ def optimize(engine, job, stats, progress, live, scorer=None):
             s.blocks[b].primary_strength = w
         return s
 
-    def render(s, i, seed, plain, label, save=None, baseline=False):
-        scene = scenes[i]
-        text = scene["prompt"] if plain else f"{trigger}, {scene['prompt']}"
-        image = engine.generate_preview(s, seed=seed, prompt=text, width=size, height=size)
+    def measure(image, scene, i, seed, plain):
         row = scorer(image, scene)
         row.update(scene=i, seed=seed, plain=plain, valid=complete(row, scene))
-        thumb = _thumb(image, 320)
-        if save is not None:
-            save.append(thumb)
-        key = i, seed, plain
-        if baseline:
-            originals[key] = thumb
-        if live:
-            live.pair(originals.get(key), thumb, scene["prompt"], label, row)
-        data["renders"] += 1
-        progress(data["renders"], total, label)
-        return row
+        return row, _thumb(image, 320)
 
-    def screen(use, weights, label, baseline=False):
+    def render_group(s, tasks, label, save=None, baseline=False, baked=None):
+        """One frame of lookahead. The scorer runs on the CPU while the next image renders."""
+        journal = runtime.journal
+        rows, pending = [], None
+
+        def collect(item):
+            resolve, cache_key, key, hit = item
+            row, thumb = resolve()
+            if journal and not hit and row["valid"]:
+                journal.save(cache_key, row, thumb)
+            if save is not None:
+                save.append(thumb)
+            if baseline:
+                originals[key] = thumb
+            msg = "Resumed | " + label if hit else label
+            if live:
+                live.pair(originals.get(key), thumb, scenes[key[0]]["prompt"], msg, row)
+            data["renders"] += 1
+            progress(data["renders"], total, msg)
+            rows.append(row)
+
+        weights = {b: v.primary_strength for b, v in s.blocks.items() if v.primary_strength != 1.}
+        for i, seed, plain in tasks:
+            scene = scenes[i]
+            text = scene["prompt"] if plain else f"{trigger}, {scene['prompt']}"
+            key = i, seed, plain
+            cache_key = journal.key(*key, label, s.primary_scale, weights, baked) if journal else None
+            cached = journal.read(cache_key) if journal else None
+            if cached is None:
+                image = runtime.generate(s, seed, text, size)
+                resolve = runtime.score(measure, image, scene, i, seed, plain)
+            else:
+                resolve = lambda pair=cached: pair
+            if pending:
+                collect(pending)
+            pending = resolve, cache_key, key, cached is not None
+        if pending:
+            collect(pending)
+        return rows
+
+    def screen(use, weights, label, baseline=False, pictures=None, observations=None):
         s = state(use, weights)
-        rows = [render(s, i, seed, False, label, baseline=baseline) for i, seed in screening]
+        rows = render_group(s, [(i, seed, False) for i, seed in screening], label, pictures, baseline)
+        if observations is not None:
+            observations.extend(rows)
+        if controls:
+            # Same scene and seed as the first triggered sample. Keep diagnostics tied to triggered photos.
+            rows += render_group(s, [(i, seed, True) for i, seed in controls], label + " | No trigger",
+                                 baseline=baseline)
         return summary(rows)
 
-    base = data["screen"] = screen(scale, {}, "Original", True)
+    def final_checks(chosen, candidates, source, dest, passing):
+        from fizgig.krea2 import profile_final as final
+
+        nonlocal total
+        roles = final.champions(passing)
+        # Inspect the strongest unsuccessful attempt for diagnostics too. It cannot be promoted.
+        selected = [t for t in chosen if t["id"] in roles]
+        if not selected:
+            attempt = max((t for t in chosen if t["tested"]),
+                          key=lambda t: _screen_value(t["tested"], data["baseline"]), default=None)
+            if attempt:
+                data["diagnostic_trial"] = attempt["id"]
+                selected = [attempt]
+        selected_ids = {t["id"] for t in selected} | {t["control"] for t in selected if t.get("control")}
+        ordered = sorted((t for t in chosen if t["id"] in selected_ids), key=lambda t: bool(t["blocks"]))
+        runs = []
+        data["audit"] = dict(roles=roles, runs=runs)
+        pictures = {}
+        audit = dict(runs=runs, pictures=pictures)
+        seeds = (33563, 62171) if spec["depth"] == "ultimate" else (33563,)
+        checks = [(i, seed) for i in range(stop, len(scenes), 2) for seed in seeds]
+        total = data["renders"] + len(checks) * 4 * (1 + len(ordered))
+        original_rows, images = [], []
+        for i, seed in checks:
+            for attempt in range(2):
+                saved = []
+                tasks = [(j, seed, plain) for j in (i, i + 1) for plain in (False, True)]
+                rows = render_group(state(scale, {}), tasks, "Independent check | Original", saved, True)
+                if all(r["valid"] for r in rows):
+                    break
+                if not attempt:
+                    data.setdefault("retries", []).append(dict(scene=i, seed=seed))
+                    seed += 100000
+                    total += 4
+            original_rows.extend(rows)
+            images.extend(saved)
+        pictures["Original"] = thumbs["Audit Original"] = images
+        runs.append(dict(id=0, label="Original", rows=original_rows, scale=scale, metrics=summary(original_rows)))
+        if not runs[0]["metrics"]:
+            data["reason"] = "Unscorable independent test after retry. Keep the original."
+            return
+        tasks = [(r["scene"], r["seed"], r["plain"]) for r in original_rows]
+        try:
+            for t in ordered:
+                label = f"Trial {t['id']}"
+                if t["blocks"]:
+                    swap(t, candidates)
+                pictures[label] = thumbs["Audit " + label] = []
+                rows = render_group(state(t["scale"], {}), tasks, "Independent check | " + label,
+                                    pictures[label], baked=t["blocks"])
+                runs.append(dict(id=t["id"], label=label, rows=rows, control=t.get("control"), scale=t["scale"],
+                                 metrics=summary(rows)))
+        finally:
+            if any(t["blocks"] for t in ordered) and not engine.swap_primary_weights(str(source)):
+                raise ValueError("Could not restore the original LoRA after independent tests.")
+
+        def notice(message):
+            progress(data["renders"], total, message)
+
+        if spec["vision"]:
+            notice("Checking details with the local vision model")
+            runtime.contexts.clear()
+            try:
+                final.audit_vision(engine, job, audit, notice, judge)
+            except Exception as exc:
+                data["reason"] = "Vision checks incomplete. No export. " + str(exc)[:200]
+                data["retry"] = True
+                return
+        approved = final.decide(audit, roles, scenes, stop)
+        final.publish(data, approved, chosen, candidates, source, dest)
+
+    def swap(t, candidates):
+        if (not engine.swap_primary_weights(str(candidates[t["id"]]))
+                or set(engine.primary_block_ids) != set(ids)):
+            raise ValueError("Reloaded LoRA did not match the source layout.")
+        engine.net.set_enabled(PRIMARY, True)
+
+    from fizgig.krea2 import profile_search
+    base_images, base_rows = [], []
+    base = data["screen"] = screen(scale, {}, "Original", True, base_images, base_rows)
     if not base:
         data["reason"] = "Unscorable search scene. Check the first two prompts and references."
         return data
 
     for name, blocks in groups:
         weights = normalize(dict.fromkeys(blocks, .75), norms)
-        metrics = screen(scale, weights, f"Testing {name}")
-        probes.append(dict(label=name, ids=blocks, metrics=metrics))
+        images = []
+        metrics = screen(scale, weights, f"Testing {name}", pictures=images)
+        probe = dict(label=name, ids=blocks, metrics=metrics)
+        if runtime.active:
+            probe["regions"] = profile_search.regions(base_images, images, [r.get("box") for r in base_rows])
+        probes.append(probe)
 
     def trial(use, weights, stage):
         number = len(trials) + 1
@@ -320,29 +456,34 @@ def optimize(engine, job, stats, progress, live, scorer=None):
 
     for use in grid:
         trial(use, {}, f"Strength {use:.2f}")
+    propose = profile_search.directions if runtime.active else _variants
     for index in range(rounds):
-        variants = list(_variants(probes, trials, base, norms, scale, index, per_round))
-        total -= (per_round - len(variants)) * len(screening)
+        variants = list(propose(probes, trials, base, norms, scale, index, per_round))
+        total -= (per_round - len(variants)) * (len(screening) + len(controls))
         for use, weights in variants:
             trial(use, weights, f"Round {index + 1} of {rounds}")
 
-    ranked = sorted((t for t in trials if t["metrics"]),
-                    key=lambda t: _screen_value(t["metrics"], base), reverse=True)
-    # Always include the best unmodified strength. Use the same strength as a control for each finalist.
-    neutral = {t["scale"]: t for t in ranked if not t["blocks"]}
-    chosen = list(neutral.values())[:1]
-    for t in ranked:
-        if len(chosen) >= limit:
-            break
-        if t["blocks"] and (t["scale"] == scale or t["scale"] in neutral):
-            chosen.append(t)
-    for t in chosen.copy():
-        if t["scale"] != scale and neutral[t["scale"]] not in chosen:
-            chosen.append(neutral[t["scale"]])
+    if runtime.active:
+        neutral = {t["scale"]: t for t in trials if t["metrics"] and not t["blocks"]}
+        chosen = profile_search.finalists(trials, base, scale, limit)
+    else:
+        ranked = sorted((t for t in trials if t["metrics"]),
+                        key=lambda t: _screen_value(t["metrics"], base), reverse=True)
+        # Always include the best unmodified strength. Use the same strength as a control for each finalist.
+        neutral = {t["scale"]: t for t in ranked if not t["blocks"]}
+        chosen = list(neutral.values())[:1]
+        for t in ranked:
+            if len(chosen) >= limit:
+                break
+            if t["blocks"] and (t["scale"] == scale or t["scale"] in neutral):
+                chosen.append(t)
+        for t in chosen.copy():
+            if t["scale"] != scale and neutral[t["scale"]] not in chosen:
+                chosen.append(neutral[t["scale"]])
     if not chosen:
         data["reason"] = "No complete screen. Keep the original."
         return data
-    total = data["renders"] + 2 * len(validation) * (1 + len(chosen))
+    total = data["renders"] + (2 * len(validation) + audit_cost) * (1 + len(chosen))
     original, thumbs["Original"] = [], []
     # If either direction has an invalid face, retry the whole group so both directions keep one seed.
     reverse = {s["reverse_of"]: i for i, s in enumerate(scenes) if "reverse_of" in s}
@@ -353,8 +494,8 @@ def optimize(engine, job, stats, progress, live, scorer=None):
         for attempt in range(2):
             s = state(scale, {})
             images = []
-            rows = [render(s, j, seed, plain, "Checking original", images, True)
-                    for j in group for plain in (False, True)]
+            tasks = [(j, seed, plain) for j in group for plain in (False, True)]
+            rows = render_group(s, tasks, "Checking original", images, True)
             if all(row["valid"] for row in rows):
                 break
             if attempt == 0:
@@ -387,18 +528,15 @@ def optimize(engine, job, stats, progress, live, scorer=None):
             for t in sorted(chosen, key=lambda t: bool(t["blocks"])):
                 title = f"Trial {t['id']}"
                 if t["blocks"]:
-                    if (not engine.swap_primary_weights(str(candidates[t["id"]]))
-                            or set(engine.primary_block_ids) != set(ids)):
-                        raise ValueError("Reloaded LoRA did not match the source layout.")
-                    engine.net.set_enabled(PRIMARY, True)
+                    swap(t, candidates)
                 thumbs[title] = []
                 s = state(t["scale"], {})
-                rows = [render(s, r["scene"], r["seed"], r["plain"], f"Checking {title}", thumbs[title])
-                        for r in original]
-                t.update(rows=rows, tested=summary(rows), validation=compare(original, rows, scenes))
+                tasks = [(r["scene"], r["seed"], r["plain"]) for r in original]
+                rows = render_group(s, tasks, f"Checking {title}", thumbs[title], baked=t["blocks"])
+                t.update(rows=rows, tested=summary(rows), validation=compare(original, rows, scenes[:stop]))
                 if t["blocks"] and t["scale"] != scale:
                     control = neutral[t["scale"]]
-                    test_at_scale = compare(control["rows"], rows, scenes)
+                    test_at_scale = compare(control["rows"], rows, scenes[:stop])
                     t.update(control=control["id"], at_scale=test_at_scale)
                     if not test_at_scale["passed"]:
                         t["validation"]["passed"] = False
@@ -407,6 +545,9 @@ def optimize(engine, job, stats, progress, live, scorer=None):
             if candidates and not engine.swap_primary_weights(str(source)):
                 raise ValueError("Worker could not restore the original LoRA.")
         passing = [t for t in chosen if t["validation"]["passed"]]
+        if runtime.active:
+            final_checks(chosen, candidates, source, dest, passing)
+            return data
         if not passing:
             data["reason"] = "Keep the original. No candidate passed the prompt and subject checks."
             return data
@@ -438,14 +579,17 @@ def report_html(data):
     winner = data.get("winner")
     decision = f"Trial {winner}" if winner else "Keep the original"
     views = ", ".join(f"{count} {name}" for name, count in data["references"].items())
-    parts = ['<section class="card"><h2>Auto Profiler V2 &middot; Prompt adherence</h2>',
+    parts = [f'<section class="card"><h2>Auto Profiler V{data["version"]} &middot; Prompt adherence</h2>',
              f'<p>{escape(data["source"])} &middot; {escape(data["model"])} &middot; {data["size"]} px '
              f'&middot; {data["renders"]} renders &middot; {escape(data["depth"])}</p>',
              f'<h3>{decision} &middot; Load at {data["use_at"]:.3f}</h3>',
              f'<p>References &middot; {escape(views)}. Trigger &middot; {escape(data["trigger"])}</p>']
     if data.get("reason"):
         parts.append(f'<p>{escape(data["reason"])}</p>')
-    for item in data["exports"]:
+    if data["version"] == 3:
+        from fizgig.krea2 import profile_final
+        parts.append(profile_final.report_html(data))
+    for item in data["exports"] if data["version"] == 2 else []:
         parts.append(f'<p>Block changes are baked in. Use neutral sliders.</p>'
                      f'<code style="overflow-wrap:anywhere">{escape(item["path"])}</code>')
     parts.append('<p>Prompt fit uses OpenCLIP with the trigger left out of the scoring text. '
@@ -523,9 +667,27 @@ def report_html(data):
                 cells_html += f'<td style="color:{color}">{number(delta)}</td>'
             parts.append(f'<tr><td>{escape(probe["label"])}</td>{cells_html}</tr>')
         parts.append("</table>")
+        if any(p.get("regions") for p in data["probes"]):
+            parts.append('<h3>Where the image changed</h3><p>Mean absolute change on the two search scenes '
+                         'as a share of the pixel range. Face and below-face regions use the original face box. '
+                         'The outer band includes the edges of the picture. Edge contrast is a signed change '
+                         'inside the face box. Lighting and movement affect all of these. These measurements '
+                         'cannot isolate skin, clothing or background by themselves.</p>'
+                         '<div style="overflow:auto"><table><tr><th>Group</th><th>Whole frame</th>'
+                         '<th>Face</th><th>Below face</th><th>Outer band</th><th>Edge contrast</th></tr>')
+            entries = sorted(data["probes"], key=lambda p: -p.get("regions", {}).get("frame", 0.))
+            for p in entries:
+                parts.append(f'<tr><td>{escape(p["label"])}</td>')
+                parts.extend(f'<td>{number(p.get("regions", {}).get(k))}</td>'
+                             for k in ("frame", "face", "below", "outer", "edges"))
+                parts.append("</tr>")
+            parts.append("</table></div>")
         for t in data["trials"]:
             settings = ", ".join(f"{escape(b)} {w:.4f}" for b, w in t["blocks"].items()) or "Original sliders"
+            m = t["metrics"] or {}
+            plain = f' &middot; No trigger {number(m.get("bleed"))}' if data["screen"].get("bleed") is not None else ""
             parts.append(f'<details><summary>Trial {t["id"]} &middot; {t["scale"]:.3f} &middot; '
-                         f'Prompt {number((t["metrics"] or {}).get("prompt"))}</summary>{settings}</details>')
+                         f'Prompt {number(m.get("prompt"))} &middot; Reference {number(m.get("similarity"))}'
+                         f'{plain}</summary>{settings}</details>')
     parts.append("</details></section>")
     return "".join(parts)

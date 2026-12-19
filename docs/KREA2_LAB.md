@@ -71,7 +71,7 @@ Turbo uses the training model with your Samples Turbo adapter and settings. RAW 
 
 ### Calibrate the three closest identity matches
 
-After a normal finish or early stop, Fizgig saves the final LoRA and any requested resume state. The Lab then selects up to three available numbered checkpoints with the highest AdaFace similarity at strength 1.00 for the latest matching recipe and references. Prompt similarity breaks ties. A pause or manual stop before the final save skips calibration.
+With the original scoring options, after a normal finish or early stop Fizgig saves the final LoRA and any requested resume state. The Lab then selects up to three available numbered checkpoints with the highest AdaFace similarity at strength 1.00 for the latest matching recipe and references. Prompt similarity breaks ties. A pause or manual stop before the final save skips calibration.
 
 - **Turbo first** and **Turbo only** use every valid Turbo candidate, including epochs without RAW scores. They test 0.65, 0.90 and 1.20 on each and reuse the 1.00 measurements. Only the strongest checkpoint gets a second pass at one or two nearby strengths. A low winner at 0.65 also gets a 0.50 test. The recommendation is for Turbo.
 - **Full** requires both scores and tests 0.50, 0.65, 0.80, 0.90, 1.00 and 1.20 in each mode. It recommends a strength separately for RAW and Turbo.
@@ -80,9 +80,63 @@ Both schedules reuse matching measurements on resume. **Refresh results** shows 
 
 Reports live under `<output>/krea2_lab/<run>/report.json`, alongside the RAW images and paired PNGs. They contain prompts, reference filenames and measured settings. They are separate from the training checkpoints. Remove this folder separately when clearing an experiment.
 
-## Krea 2 Auto Profiler V2
+## Overnight workflow for one person
 
-Use **Profiler → Krea 2 Auto Profiler V2** to compare a trained LoRA against different strengths
+On the web app’s Training tab, choose a Krea 2 preset first. Set a distinct trigger, a fixed
+nonzero Samples seed, the Turbo adapter and a preview schedule that coincides with numbered
+saves. Have three clear, single-person reference photos available. For the most useful comparison,
+pin several short identity prompts that vary the setting, clothing and camera angle.
+
+Turn on **Automatically optimize after training** and start the run. This opt-in setting includes
+performance monitoring, identity scoring, protected checkpoint selection, post-training strength
+calibration and a queued **Deep** profile at **768 px** with two-way tests, independent checks,
+vision verification and resume enabled. It leaves early stopping off unless you enable it.
+Keep the app open. Use **Krea 2 Lab → Refresh results** to monitor training and **Open Auto
+Profiler** for queued work, live previews, cancellation and completed comparisons.
+
+The queue waits for a successful finish. Running or queued training takes priority. A paused,
+stopped, failed or superseded run cannot start the pending profile. A new resume queues its own
+job if the setting remains on. Stopping the profile queue cancels other pending profiles too.
+An interrupted profile can reuse completed frames. Training restart still uses the normal saved
+training state. An interrupted training run and an interrupted profile have separate recovery paths.
+
+### Protected checkpoint selection
+
+**Protect identity and prompt fit** also works without overnight mode. It includes scoring and
+overrides the likeness-only option. Select **Calibrate top 3 after training** as well to test
+strengths without automatically launching the Profiler.
+
+- Protected checks remove the trigger from the scoring text. When a training prompt exceeds
+  CLIP’s 75 content tokens, the scorer splits it at clause or word boundaries and averages the
+  section scores. The generated prompt stays intact. A change of scoring method creates a new
+  comparison group.
+- The graphs plot the actual cosine scores for identity, prompt fit and weakest identity view.
+  Each graph has its own range. The highlighted point is the protected recommendation at 1.00.
+  Gaps mark missing or incompatible checks. Historical runs can show a retrospective comparison
+  while keeping their saved recommendation.
+- The shortlist considers checkpoints within 0.030 of the highest face similarity first. The
+  balanced choice minimizes the larger of the losses on face and prompt scores, using 0.030
+  and 0.012 respectively as scales, and also considers the weakest prompt and face. It adds
+  distinct leaders on identity and creativity where available, then fills any remaining slots.
+  Calibration checks up to three **available** saved checkpoints. Full mode considers both
+  RAW and Turbo. The final recommendation for each mode is made separately.
+- Compared with the same checkpoint at 1.00, a changed strength must preserve mean likeness
+  and prompt fit. A per-prompt identity drop over 0.020 or prompt drop over 0.010 disqualifies
+  it. The profiler also rejects new near copies and gains below both 0.003 identity and 0.001
+  prompt fit. These are practical heuristics. The notes column explains rejected strengths.
+- The plateau signal needs four consecutive matching measurements with a range of at most
+  0.008 identity and 0.005 prompt fit. A small thumbnail-distance check flags possible copies
+  of one of the three references or another preview. Similar framing can cause false positives.
+  Neither signal proves overfitting or stops a run.
+- In protected mode, optional early stopping requires three consecutive comparable losses at
+  epoch 6 or later against an earlier protected pick. Each needs an identity drop of 0.040
+  without a prompt gain above 0.002, or a prompt drop of 0.012 without an identity gain above
+  0.005. A gap breaks the streak. With Full validation both modes must decline. The existing
+  scoring and stop rules still apply when protected mode is off.
+
+## Krea 2 Auto Profiler V3
+
+Use **Profiler → Krea 2 Auto Profiler V3** to compare a trained LoRA against different strengths
 and block settings. The goal is a closer match to your prompts while preserving the person, object
 or style. Auto Profiler does not retrain the LoRA. It can recommend keeping the original.
 
@@ -132,14 +186,15 @@ prompt fit. Include at least one validation pair for two-way mode.
 
 | Search | Block tests | Search seeds | Validation seeds | One-way renders | Two-way renders |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Quick | Groups | 1 | 1 | ≤ 100 | ≤ 156 |
-| Deep | Individual | 1 | 2 | ≤ 260 | ≤ 372 |
-| Ultimate | Individual | 2 | 3 | ≤ 752 | ≤ 992 |
+| Quick | Groups | 1 | 1 | ≤ 156 | ≤ 212 |
+| Deep | Individual | 1 | 2 | ≤ 344 | ≤ 456 |
+| Ultimate | Individual | 2 | 3 | ≤ 1328 | ≤ 1568 |
 
 These upper bounds assume the six default lines and 33 active blocks. They include strength
-comparisons and one replacement seed per unscorable original group. The panel updates the
-estimate as you edit the lines. The actual run can be shorter. Ultimate tests more combinations
-and seeds. It does not guarantee a better file.
+comparisons, independent tests and one replacement seed per unscorable original group. The panel updates the
+estimate as you edit the lines. The actual run can be shorter. Ultimate also checks both search prompts without the trigger on the first seed.
+It penalizes extra resemblance to the references during search. All three depths check
+untriggered images again in validation. It does not guarantee a better file.
 
 ### Read the decision
 
@@ -166,12 +221,62 @@ the files include prompts and local paths. Review before sharing.
    positive response or margin cannot turn nonpositive. The checks also limit individual losses,
    loss of requested head angles and extra resemblance without the trigger. View estimates use
    coarse facial landmarks. The tolerances are heuristics. Scores are comparable within a run.
-5. Passing candidates are ranked by prompt fit, then margin, reference similarity and lower
-   resemblance without the trigger. If strength alone wins, load the original at the displayed
-   strength. Only a winning block change creates a new `*_Prompt.safetensors` file. Use neutral
-   block sliders and the reported global strength. **AutoProfiler** sits beside the Lab checkpoints
-   for Lab runs and under the default LoRA output directory for standalone files. The source file
-   stays intact.
+5. Passing candidates are ranked separately for the three objectives below. Use neutral block
+   sliders and the reported global strength on each exported file. **AutoProfiler** sits beside
+   the Lab checkpoints for Lab runs and under the default LoRA output directory for standalone files.
+   The source file stays intact.
+
+### V3 independent checks, performance and recovery
+
+The **10-scene challenge** loads an editable extended set. For people it covers clothing, color,
+expression, angle, framing, environment, light, action, accessories and artistic style. The
+object and style sets have their own scenes. For an object or character, supply a short subject
+even when the custom prompts do not use the placeholder. The independent tests use that subject.
+
+Before the last round the profiler freezes up to three passing selections. **Balanced** favors
+prompt fit, identity, weak-view fidelity, alternative separation and limited unprompted resemblance.
+**Identity Max** favors likeness while preserving the prompt checks. **Creative** prioritizes
+prompt fit and alternative separation. A single trial can earn several roles. A strength-only
+winner uses the original file. Distinct winning block mixes have their own filenames and load
+strengths. If nothing passes, keep the original.
+
+The frozen choices face two new prompt pairs in Quick, three in Deep, or four with two seeds
+in Ultimate. Each pair uses unseen seeds and tests both directions with and without the trigger.
+These independent tests can veto a choice. They cannot promote a rejected trial or tune a
+replacement. A report with no passing selection can include the strongest rejected attempt as
+a diagnostic comparison. Failure to measure an original group after one retry prevents export.
+
+**Vision double-check** uses the local Krea 2 Qwen3-VL encoder after releasing the denoiser.
+For each triggered independent test it chooses between the two descriptions or “cannot tell”
+with the answers shown in both orders. It requires the same description in both orders with
+at least 0.55 answer-token probability in each. Losing a confirmed detail, increasing the number
+of preferred alternatives or failing to confirm any detail blocks promotion. A model load error
+leaves the profile resumable. Vision scores on thumbnails are fallible, especially with fine
+details and counts. Review the images. Turn the option off before starting to run without it.
+
+The block report shows prompt and reference changes and pixel changes inside the original face
+rectangle, just below it and in the outer band. These are local estimates on the search images.
+They are sensitive to pose, lighting and composition. They cannot assign a universal function to
+a block or prove better skin quality.
+
+On a 5090 without low-memory mode or block swapping, cached text encodings can stay in VRAM
+if they fit in 2 GiB with 7 GiB left free. The per-image cache for text fusion and positional
+calculations resets for each new render. A single background CPU worker scores images while
+the next render runs. Reports include measured time, peak reserved VRAM and the number of
+new and resumed frames. All score and image processing is local. First use may require model files.
+
+With **Resume matching work** on, choose the interrupted job and click **Restore setup**. Review
+the inputs, then click **Start Auto Profiler**. Changed files or settings start a fresh comparison.
+Frame records under `Krea2-Resume` in the profiles directory include generated thumbnails and
+scores. Checks include file content for the source LoRA and references, model paths, sizes and
+modification times, software and GPU information, scenes and sampling settings. Damaged or
+incomplete frames render again. Completed runs start fresh. Keep this directory private. Removing
+it while idle clears stored frames and prevents later recovery. The final HTML and JSON remain
+in the profiles directory. **Recent comparisons** links to recent reports after an app restart.
+
+The paired tests draw on [Winoground](https://arxiv.org/abs/2204.03162), and the local visual
+question check draws on [TIFA](https://arxiv.org/abs/2303.11897). These are custom diagnostics
+for this application. They do not produce published benchmark scores.
 
 ## Comparing ranks, learning rates and blocks
 

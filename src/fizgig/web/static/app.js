@@ -5068,11 +5068,13 @@ function pfV2Estimate() {
   const n = lines.length, twoWay = $("pfV2TwoWay").checked;
   const extra = twoWay ? lines.slice(2).filter(l => l.includes("|")).length : 0;
   const scenes = n - 2 + extra;
-  const [screen, seeds, variants] = {quick: [44, 1, 7], deep: [148, 2, 7], ultimate: [512, 3, 10]}[$("pfV2Depth").value];
+  const [screen, seeds, variants, audit] = {quick: [44, 1, 7, 8], deep: [148, 2, 7, 12],
+    ultimate: [768, 3, 10, 32]}[$("pfV2Depth").value];
   $("pfV2Estimate").textContent = n < 4 || n > 10 ? "Enter 4 to 10 scenes." :
     twoWay && !extra ? "Add an alternative after | on line 3 or later, or turn off two-way tests." :
     (screen === 44 ? "Block groups" : "Individual blocks") + " · " + scenes + " validation prompts × " + seeds +
-    (seeds === 1 ? " seed" : " seeds") + " · Up to " + (screen + 2 * scenes * seeds * variants) + " renders for 33 blocks";
+    (seeds === 1 ? " seed" : " seeds") + " + independent checks · Up to " +
+    (screen + (2 * scenes * seeds + audit) * variants) + " renders for 33 blocks";
 }
 
 function pfV2Prompts(reset = false) {
@@ -5101,7 +5103,8 @@ function pfV2Photos() {
 }
 
 function pfV2Options() {
-  const result = {input: $("pfV2Input").value, depth: $("pfV2Depth").value, kind: pfV2Kind(),
+  const result = {input: $("pfV2Input").value, version: 3, resume: $("pfV3Resume").checked,
+    vision: $("pfV3Vision").checked, depth: $("pfV2Depth").value, kind: pfV2Kind(),
     two_way: $("pfV2TwoWay").checked, subject: $("pfV2Subject").value.trim(), prompts: $("pfV2Prompts").value.trim()};
   if (!result.prompts) throw new Error("Enter your test scenes or choose Use defaults.");
   if (pfDirect()) Object.assign(result, {lora: $("pfV2Path").value.trim(), trigger: $("pfV2Trigger").value.trim(),
@@ -5114,6 +5117,7 @@ function wirePromptProfile() {
     $("pfV2Path").value = path;
     $("pfV2Trigger").value = "";
     $("pfV2Strength").value = "1.00";
+    $("pfV2Subject").value = "";
     S.pf.v2Photos = [];
     pfV2Photos();
     const r = await api("/api/profile/prefill?path=" + encodeURIComponent(path)).catch(() => ({}));
@@ -5136,6 +5140,39 @@ function wirePromptProfile() {
   };
   $("pfV2TwoWay").onchange = $("pfV2Depth").onchange = $("pfV2Prompts").oninput = pfV2Estimate;
   $("pfV2Default").onclick = () => pfV2Prompts(true);
+  $("pfV3Restore").onclick = () => {
+    const item = S.pf.interrupted[Number($("pfV3Interrupted").value)];
+    if (!item) return;
+    if (item.run && !S.pf.runs.some(r => r.id === item.run)) {
+      $("pfAutoStatus").textContent = "The original Lab run is unavailable. Choose an existing LoRA file.";
+      return;
+    }
+    $("pfV2Input").value = item.run ? "run" : "file";
+    if (item.run) $("pfAutoSource").value = item.run;
+    else {
+      $("pfV2Path").value = item.lora;
+      $("pfV2Kind").value = item.kind;
+      $("pfV2Strength").value = item.strength;
+      $("pfV2Trigger").value = item.trigger;
+      S.pf.v2Photos = item.photos.slice();
+      pfV2Photos();
+    }
+    $("pfAutoSize").value = String(item.size);
+    $("pfV2Depth").value = item.depth;
+    $("pfV2TwoWay").checked = item.two_way;
+    $("pfV3Resume").checked = true;
+    $("pfV3Vision").checked = item.vision;
+    $("pfV2Subject").value = item.subject;
+    pfAutoPick();
+    $("pfV2Prompts").value = item.prompts;
+    pfV2Estimate();
+    $("pfAutoStatus").textContent = "Setup restored. Check the source and press Start to resume.";
+  };
+  $("pfV3Challenge").onclick = () => {
+    $("pfV2Prompts").value = S.pf.challenges[pfV2Kind()].join("\n");
+    $("pfV2Saved").textContent = "Expanded tests loaded.";
+    pfV2Estimate();
+  };
   $("pfV2Save").onclick = () => {
     try {
       localStorage.setItem(pfV2Key(), $("pfV2Prompts").value);
@@ -5187,9 +5224,21 @@ async function pfAutoSources() {
   const list = $("pfAutoSource"), prev = list.value;
   try {
     const response = await api("/api/profile/auto");
-    if (!response.suites) throw new Error("The running server needs V2.");
+    if (!response.suites || response.version !== 3) throw new Error("The running server needs V3.");
+    S.pf.interrupted = response.interrupted || [];
+    $("pfV3Recover").hidden = !S.pf.interrupted.length;
+    $("pfV3Interrupted").replaceChildren(...S.pf.interrupted.map((item, index) =>
+      el("option", {value:String(index), text:item.name + " · " + item.depth + " · " + item.size + " px"})));
+    const reports = response.recent || [];
+    $("pfV3History").hidden = !reports.length;
+    $("pfV3Reports").replaceChildren(...reports.map(item => el("a", {target:"_blank", rel:"noopener",
+      href: "/api/profile/report?path=" + encodeURIComponent(item.path) + "&t=" + encodeURIComponent(TOKEN),
+      text: item.created.slice(0, 16).replace("T", " ") + " · " + item.name + " · V" + item.version +
+        " · " + item.renders + " images · " + (item.changed ? "Exported" : "Original") +
+        " at " + Number(item.use_at).toFixed(3)})));
     if (!S.pf.suites && !response.runs.length) $("pfV2Input").value = "file";
     S.pf.suites = response.suites;
+    S.pf.challenges = response.challenges;
     S.pf.runs = response.runs;
     list.replaceChildren(...S.pf.runs.map(r => el("option", {value: r.id, text: r.name})));
     if (S.pf.runs.some(r => r.id === prev)) list.value = prev;
@@ -5209,8 +5258,17 @@ function pfAutoStatus(st, busy) {
   $("pfV2Settings").disabled = busy;
   $("pfAutoStart").disabled = busy || !S.pf.suites || (!pfDirect() && (!row || !!row.error));
   $("pfAutoStop").hidden = !busy;
-  $("pfAutoStop").textContent = st.state === "waiting" ? "Cancel queue" : "Stop profile";
-  status.textContent = busy ? st.text : st.state === "failed" ? "Profile failed. See the log below." :
+  const meter = $("pfV3Meter");
+  meter.hidden = !busy;
+  if (busy && st.progress?.[1]) {
+    meter.max = st.progress[1];
+    meter.value = st.progress[0];
+  } else meter.removeAttribute("value");
+  $("pfAutoStop").textContent = st.queued?.length ? "Stop all profiles" :
+    st.state === "waiting" ? "Cancel queue" : "Stop profile";
+  status.textContent = busy ? st.text + (st.queued?.length ? " · " + st.queued.length + " queued" : "") :
+    st.state === "stopped" ? "Stopped. Start with matching inputs to resume V3 frames." :
+    st.state === "failed" ? st.error || "Profile failed. See the log below." :
     auto ? "Finished · " + auto.renders + " images" : "";
   const link = $("pfAutoReport");
   const path = auto ? st.result.report : busy && st.output;
@@ -5219,12 +5277,31 @@ function pfAutoStatus(st, busy) {
   if (path) link.href = "/api/profile/report?path=" + encodeURIComponent(path) + "&t=" + encodeURIComponent(TOKEN);
   const result = $("pfAutoResult");
   result.replaceChildren();
-  if (!auto) return;
+  if (!auto) {
+    if (!busy && ["stopped", "failed"].includes(st.state) && S.pf.lastRecovery !== st.state) {
+      S.pf.lastRecovery = st.state;
+      pfAutoSources();
+    }
+    if (busy) S.pf.lastRecovery = null;
+    return;
+  }
   const source = auto.epoch ? "Epoch " + auto.epoch : auto.source;
   result.append(el("strong", {text: "Last result · " + source + " · Load at " + (auto.use_at ?? auto.strength).toFixed(3)}));
   if (auto.reason) result.append(el("p", {text: auto.reason}));
-  for (const item of auto.exports) result.append(el("code", {text: item.roles.join(" / ") + " → " + item.path}));
-  if (row?.state === "running") pfAutoSources();
+  for (const item of auto.recommendations || auto.exports || []) {
+    const scale = item.use_at == null ? "" : " at " + item.use_at.toFixed(3);
+    result.append(el("code", {text: item.roles.join(" / ") + scale + " → " + item.path}));
+  }
+  if (auto.telemetry) {
+    const p = auto.telemetry;
+    result.append(el("p", {class:"field-hint", text:p.generated + " rendered · " +
+      p.cache_hits + " resumed · " + p.resident_prompts + " encodings on GPU" +
+      (p.peak_gib ? " · " + p.peak_gib + " GiB peak" : "")}));
+  }
+  if (S.pf.lastReport !== path) {
+    S.pf.lastReport = path;
+    pfAutoSources();
+  }
 }
 
 function pfModeChanged() { $("pfRender").classList.toggle("off", pfMode() === "weights"); pfRemember(); }

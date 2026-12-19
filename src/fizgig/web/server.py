@@ -789,7 +789,7 @@ def _studio_queue_busy():
     return ""
 
 
-def _auto_profile(run_id, size, options=None):
+def _auto_profile(run_id, size, options=None, *, overnight=False):
     """Resolve the selected run or standalone LoRA again when the GPU becomes free."""
     from fizgig.web import auto_profile, tools
 
@@ -844,6 +844,8 @@ def _auto_profile(run_id, size, options=None):
             job = prepare(rec)
             if direct:
                 job["export_root"] = default_output_dir()
+            elif job["auto"].get("version") == 3:
+                job["auto_run_id"] = run_id
             desc = get_family("krea2")
             prefs = load_prefs()
             plan, settings, _, problems = studio.plan(desc, prefs, pref_path, fast=True, samples=_studio_samples(desc))
@@ -861,7 +863,10 @@ def _auto_profile(run_id, size, options=None):
             captions.unload()
             tools.run_profile(job, ticket=ticket)
 
-    tools.queue_profile(initial["lora"], dispatch)
+    if overnight:
+        tools.queue_profile(initial["lora"], dispatch, enqueue=True)
+    else:
+        tools.queue_profile(initial["lora"], dispatch)
 
 
 def _gpu_training():
@@ -2430,6 +2435,15 @@ def _start_one(family_key, values, image_folder, resume, ft_continue, note, mode
         append_log(note + "\n")
     for line in plan.console:
         append_log(line + "\n")
+    if (family_key == "krea2" and values.get("KREA2_OVERNIGHT") is True
+            and "smart" in (inputs.get("krea2_lab") or [])):
+        try:
+            _auto_profile(hid, 768, dict(input="run", version=3, kind="person", depth="deep",
+                                          two_way=True, vision=True, resume=True), overnight=True)
+            append_log("\n[Krea 2] Auto Profiler V3 queued after training and calibration. "
+                       "Open Profiler for progress or cancellation.\n")
+        except Exception as exc:
+            append_log(f"\n[Krea 2] Training continues. Could not queue Auto Profiler: {exc}\n")
     threading.Thread(target=_run_stages, args=(plan.stages, out_dir), daemon=True).start()
     return {"ok": True, "stages": [s.name for s in plan.stages]}
 
@@ -4103,7 +4117,11 @@ class Handler(BaseHTTPRequestHandler):
                                                      "follow_steps", "follow_cfg", "follows_samples")})
         if path == "/api/profile/auto":
             from fizgig.web import auto_profile
-            return self.json({"runs": auto_profile.sources(history.runs()), "suites": auto_profile.SUITES})
+            folder = pref_path(load_prefs(), "profiles_dir") or user_file("profiles")
+            return self.json({"runs": auto_profile.sources(history.runs()), "suites": auto_profile.SUITES,
+                              "challenges": auto_profile.CHALLENGES,
+                              "recent": auto_profile.recent(folder), "version": 3,
+                              "interrupted": auto_profile.interrupted(folder)})
         if path == "/api/profile/info":             # Profiler: the models that offer it
             from fizgig.web import tools
             return self.json({"families": [{"key": d.key, "name": d.display_name} for d in tools.families("profiler")]})

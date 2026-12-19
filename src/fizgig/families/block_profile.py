@@ -345,7 +345,7 @@ def write_report(desc, lora_path, stats, abl, output_html, labels, *, auto=None)
     pos = lambda b: order.index(b) if b in order else 10 ** 6
     parts = []
     if auto:
-        if auto.get("version") == 2:
+        if auto.get("version") in (2, 3):
             from fizgig.krea2.prompt_profile import report_html
         else:
             from fizgig.krea2.auto_profile import report_html
@@ -530,7 +530,7 @@ def write_report(desc, lora_path, stats, abl, output_html, labels, *, auto=None)
         f.write(page)
 
     # sidecar: Repair Studio's inline panel ranks blocks; per-block measurements when there are any, else weights
-    prompt_probes = auto and auto.get("version") == 2
+    prompt_probes = auto and auto.get("version") in (2, 3)
     if prompt_probes:
         # A quick test measures whole groups. Don't attribute their result to individual blocks.
         score = {p["label"]: abs(p["metrics"]["prompt"] - auto["screen"]["prompt"])

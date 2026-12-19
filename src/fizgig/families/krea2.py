@@ -26,7 +26,7 @@ def _preset(rank, lr=1e-4, adaptive=None, epochs=30, slider=False, mp="0.25"):
         "KREA2_LOSS_WATCH": True, "KREA2_PER_IMAGE_LR": True, "KREA2_AUTO_RECAPTION": False,
         "KREA2_WARMUP_LOOK": False, "TARGET_LAYERS": "Full Model", "MIN_TIMESTEP": "", "MAX_TIMESTEP": "",
         "KREA2_PROFILE": False, "KREA2_SCORE": False, "KREA2_STOP": False, "KREA2_PAIR": False,
-        "KREA2_CALIBRATE": False, "FACE_BOOST": False,
+        "KREA2_CALIBRATE": False, "KREA2_SMART": False, "KREA2_OVERNIGHT": False, "FACE_BOOST": False,
         # a prompt slider's push strength: 3 on Krea 2 (Peter's slider tests, 1 Oct 2026; Qwen's is 2)
         "FAMILY_SLIDER_GUIDANCE": "3",
     }

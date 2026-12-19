@@ -1371,6 +1371,11 @@ def train_command(desc, inputs, plan):
     cmd += _preview_flags(desc, st, plan, cmd)
     if desc.key == "krea2" and st.get("krea2_lab"):
         lab = st["krea2_lab"]
+        if st.get("KREA2_OVERNIGHT"):
+            if mp_subs or st.get("FAMILY_MULTI_PERSON"):
+                plan.problems.append("Automatic post-training optimization needs one person.")
+            if not trig or trig.lower() == "trigger_word" or any(c in trig for c in "\n\r|"):
+                plan.problems.append("Set a distinct trigger for automatic post-training optimization.")
         if "stop" in lab and "score" not in lab:
             plan.problems.append("Krea 2 early stopping requires identity scoring.")
         if {"pair", "score"}.intersection(lab):

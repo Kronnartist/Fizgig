@@ -1237,6 +1237,8 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         raise ValueError("Krea 2 RAW interval must be zero or positive.")
     if "calibrate" in lab_flags:
         lab_flags.update(("score", "pair"))
+    if "smart" in lab_flags:
+        lab_flags.add("score")
     if "score" not in lab_flags:
         krea2_identity_count = 0
     if not 0 <= krea2_identity_count <= len(sample_prompts or ()):
@@ -1245,7 +1247,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         raise ValueError("Krea 2 early stopping needs identity scoring.")
     if "score" in lab_flags and (not krea2_folder or not sample_seed):
         raise ValueError("Supply --krea2_folder and a fixed sample seed for identity scoring.")
-    if lab_flags - {"score", "stop", "profile", "pair", "calibrate"}:
+    if lab_flags - {"score", "stop", "profile", "pair", "calibrate", "smart"}:
         raise ValueError("Unknown Krea 2 Lab option")
     if lab_flags & {"score", "pair"} and (not sample_every_n_epochs or not sample_prompts or preview_checkpoint):
         raise ValueError("Krea 2 Lab needs scheduled previews on the training model.")
@@ -2425,7 +2427,8 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                 "native_gqa": native_gqa, "optimizer": optimizer_type, "network": network_type,
                 "rank": network_dim, "lr": learning_rate, "blocks": sorted(train_blocks or []), "seed": seed,
                 "pinned": krea2_identity_count,
-            }, raw_every=krea2_raw_every, identity_first=krea2_identity_first)
+            }, raw_every=krea2_raw_every, identity_first=krea2_identity_first,
+                trigger=str(metadata_trigger_phrase or trigger_word or dop_trigger or "").strip(" ,"))
         except (OSError, ValueError, KeyError, TypeError) as exc:
             logger.warning("[Krea 2 Lab] monitor unavailable, training continues: %s", exc)
     previews_off = [False]
@@ -3740,7 +3743,7 @@ def setup_parser():
     p.add_argument("--krea2_raw_every", type=int, metavar="N",
                    help="Krea 2 pair/calibrate: Turbo first, RAW every N checks (0 disables RAW). "
                         "Omit for full paired validation and calibration.")
-    p.add_argument("--krea2_lab", default="", help="Krea 2 only: comma-separated profile,score,stop,pair,calibrate")
+    p.add_argument("--krea2_lab", default="", help="Krea 2 only: comma-separated profile,score,stop,pair,calibrate,smart")
     p.add_argument("--krea2_folder", default="", help="Krea 2 reference photos for identity scoring")
     p.add_argument("--training_maps", action="store_true",
                    help="training maps: where a few fixed pictures are still wrong and where the LoRA acts, each epoch")
