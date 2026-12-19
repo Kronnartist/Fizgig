@@ -787,7 +787,7 @@ def _dop_ft_loss(driver, dit, rows, cond, device):
 
 def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_name, steps, cfg, neg, width,
                      height, seed, ema=None, speed=None, lowmem=False, swapped=False, refs=None, slider=False,
-                     strengths=(), look=False):
+                     strengths=(), look=False, only_strengths=False):
     """Previews on the RESIDENT training model: training adapter OFF (the deployment setup), the family's speed
     LoRA ON if one is loaded (it lives on CPU between previews). On small cards the DiT parks on CPU for the
     decode. File names match the other trainers so the GUI gallery reads them:
@@ -826,7 +826,7 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
         ref_kw = {"refs": [r.to(device) for r in refs]} if refs else {}
         lats = []
         extra = () if slider else tuple(strengths or ())
-        mults = SLIDER_PREVIEW_MULTIPLIERS if slider else (None,) + extra
+        mults = SLIDER_PREVIEW_MULTIPLIERS if slider else (extra if only_strengths else (None,) + extra)
         # previews run the blocks uncompiled (Compile Blocks): eval mode, the preview size and the speed LoRA are each a
         # new graph, and building them took ~5 minutes of Triton/MSVC work on the first preview after every start or
         # resume - a handful of eager steps costs seconds. Training keeps its compiled graphs
@@ -1232,11 +1232,13 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
     lab_flags = set(filter(None, krea2_lab.split(","))) if family == "krea2" and not share_worker else set()
     if lab_flags and (finetune or slider_pairs or slider_prompts):
         raise ValueError("Krea 2 Lab is for standard LoRA and LoKR runs.")
+    if "calibrate" in lab_flags:
+        lab_flags.update(("score", "pair"))
     if "stop" in lab_flags and "score" not in lab_flags:
         raise ValueError("Krea 2 early stopping needs identity scoring.")
     if "score" in lab_flags and (not krea2_folder or not sample_seed):
         raise ValueError("Supply --krea2_folder and a fixed sample seed for identity scoring.")
-    if lab_flags - {"score", "stop", "profile", "pair"}:
+    if lab_flags - {"score", "stop", "profile", "pair", "calibrate"}:
         raise ValueError("Unknown Krea 2 Lab option")
     if lab_flags & {"score", "pair"} and (not sample_every_n_epochs or not sample_prompts or preview_checkpoint):
         raise ValueError("Krea 2 Lab needs scheduled previews on the training model.")
@@ -2691,13 +2693,16 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                          look=(look_now := (_look_ready() if not ov or ov.get("look") is None   # as launched
                                             else ov["look"] != "" and _look_ready(ov["look"], ov.get("look_strength")))))
         if validate:
-            def raw_render(directory):
-                if neg is None:
+            def lab_render(directory, mode="raw", strengths=()):
+                raw = mode == "raw"
+                if raw and neg is None:
                     raise ValueError("Missing RAW negative conditioning")
                 return _render_previews(
-                    driver, dit, net, vae, conds[:1], str(directory), epoch, output_name="raw",
-                    steps=28, cfg=4.5, neg=neg, width=w, height=h, seed=sd, ema=evw,
-                    lowmem=lowmem, swapped=bool(swapped), look=look_now)[0]
+                    driver, dit, net, vae, conds if "score" in lab_flags else conds[:1],
+                    str(directory), epoch, output_name=mode, steps=28 if raw else steps_now,
+                    cfg=4.5 if raw else cfg_now, speed=None if raw else speed_now,
+                    neg=neg, width=w, height=h, seed=sd, ema=evw, strengths=strengths,
+                    only_strengths=bool(strengths), lowmem=lowmem, swapped=bool(swapped), look=look_now)
 
             recipe = {"prompts": list(prompts), "seeds": [seed_at(sd, i) for i in range(len(prompts))], "size": [w, h],
                       "cfg": cfg_now, "steps": steps_now, "turbo": strength_now if speed_now else 0,
@@ -2705,7 +2710,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             # Extra-strength renders follow each ordinary sample in the same prompt's group.
             try:
                 lab.evaluate(epoch, local[::1 + len(sample_strengths or ())], prompts, recipe,
-                             speed_now is not None, raw_render)
+                             speed_now is not None, lab_render)
             except Exception:
                 lab.stop = False
                 logger.exception("[Krea 2 Lab] check failed, continuing training")
@@ -3692,7 +3697,7 @@ def setup_parser():
     p.add_argument("--native_gqa", action="store_true",
                    help="Krea 2: attention on each picture's own token count, unpadded, with SDPA's enable_gqa (no repeated "
                         "key/value heads)")
-    p.add_argument("--krea2_lab", default="", help="Krea 2 only: comma-separated profile,score,stop,pair")
+    p.add_argument("--krea2_lab", default="", help="Krea 2 only: comma-separated profile,score,stop,pair,calibrate")
     p.add_argument("--krea2_folder", default="", help="Krea 2 reference photos for identity scoring")
     p.add_argument("--training_maps", action="store_true",
                    help="training maps: where a few fixed pictures are still wrong and where the LoRA acts, each epoch")

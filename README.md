@@ -1,5 +1,5 @@
 > **Kronnartist fork · [Krea 2 Lab](docs/KREA2_LAB.md)**
-> Choose Krea 2 on Training for the Identity 5090 preset, dataset review, paired RAW/Turbo validation, checkpoint scoring, optional early stopping and queued experiments. Based on [Fizgig by shootthesound](https://github.com/shootthesound/Fizgig).
+> Choose Krea 2 on Training for photo presets, local dataset curation, separate RAW and Turbo checkpoint picks, LoRA strength calibration, optional early stopping and queued experiments. Based on [Fizgig by shootthesound](https://github.com/shootthesound/Fizgig).
 
 <h1 align="center">Fizgig — LoRA & Fine-tune Studio for Klein 9B, Flux 3 Image Klein, Fibo 2.0, Krea 2, MiniMax H3, Vimoo 1.0 Lite, Qwen Image 2.1, MOSS-Image, Ideogram 4.6, Z-Image Turbo &amp; Base, SDXL &amp; Anima</h1>
 

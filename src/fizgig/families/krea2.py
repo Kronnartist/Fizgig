@@ -26,8 +26,27 @@ def _preset(rank, lr=1e-4, adaptive=None, epochs=30, slider=False, mp="0.25"):
         "KREA2_LOSS_WATCH": True, "KREA2_PER_IMAGE_LR": True, "KREA2_AUTO_RECAPTION": False,
         "KREA2_WARMUP_LOOK": False, "TARGET_LAYERS": "Full Model", "MIN_TIMESTEP": "", "MAX_TIMESTEP": "",
         "KREA2_PROFILE": False, "KREA2_SCORE": False, "KREA2_STOP": False, "KREA2_PAIR": False,
+        "KREA2_CALIBRATE": False, "FACE_BOOST": False,
         # a prompt slider's push strength: 3 on Krea 2 (Peter's slider tests, 1 Oct 2026; Qwen's is 2)
         "FAMILY_SLIDER_GUIDANCE": "3",
+    }
+
+
+def _photo(rank, rate, epochs, mp="1.0", *, boost=None, area="Full Model", multi=False, fast=False):
+    """Opt-in starting points. Leave paths, trigger words, Samples and reference photos alone."""
+    return {
+        **_preset(rank, lr=rate, epochs=epochs, mp=mp),
+        "LR_SCHEDULER": "constant", "LR_WARMUP_STEPS": "", "TARGET_LAYERS": area,
+        "FACE_BOOST": bool(boost), "FACE_BOOST_AREA": boost or "Face and hair",
+        "ADAPTIVE_LR_MIN": "3e-5", "ADAPTIVE_LR_MAX": "1e-4",
+        "KREA2_PROFILE": True, "NATIVE_GQA": True, "BATCH_SIZE": "1",
+        "FAMILY_SUBJECTS": "2 subjects" if multi else "1 subject",
+        "FAMILY_MULTICONCEPT": multi, "FAMILY_DOP": multi, "FAMILY_MULTI_PERSON": multi,
+        "FAMILY_PEOPLE_MODE": "Fizgig LoRA Isolation" if multi else "Off - a normal LoRA",
+        **({"FAMILY_CONCEPT_COUNT": "2 subjects", "FAMILY_CONCEPT_BALANCE": True,
+            "FAMILY_MP_FACECROPS_FIRST": True} if multi else {}),
+        **({"FAMILY_PRECISION": "INT8 (8-bit, fastest)", "KREA2_LOSS_WATCH": False,
+            "KREA2_PER_IMAGE_LR": False} if fast else {}),
     }
 
 
@@ -36,6 +55,7 @@ KREA2 = FamilyDescription(
     trigger_attention=True,           # training maps' trigger-word map (an experiment)
     start_lr_bands=(("lora", 3e-5, 3e-4), ("slider", 7e-5, 6e-4)),
     masked_training=True,
+    element_boost=True,               # loss_at applies the face mask to patch weights, including batched training
     background_thinning=True,         # Background kept: krea2/driver.py training_loss (keep)
     batch_training=True,              # Batch size (Other Options): training_loss_batch, exact per picture
     batch_gb=(1.2, 2.0),            # GB each extra picture takes: fixed, per MP (batch 1 vs 3)
@@ -220,6 +240,15 @@ KREA2 = FamilyDescription(
             **_preset(32, lr=5e-5, epochs=30, mp="1.0"), "KREA2_PROFILE": True, "NATIVE_GQA": True,
             "ADAPTIVE_LR_MIN": "5e-5", "ADAPTIVE_LR_MAX": "1e-4", "BATCH_SIZE": "1",
         }),
+        ("✨ Krea 2 Identity Ultra (rank 64, 1 MP)", _photo(64, 4e-5, 28, boost="Face only")),
+        ("✨ Krea 2 Natural Skin (rank 16, 1.5 MP)", _photo(16, 3e-5, 20, "1.5")),
+        ("✨ Krea 2 Identity Flexible (rank 16, 1 MP)", _photo(16, 5e-5, 24, area="Early + middle")),
+        ("✨ Krea 2 Small Dataset (rank 8, 0.75 MP)", _photo(8, 4e-5, 18, "0.75")),
+        ("✨ Krea 2 Large Dataset (rank 32, 1 MP)", _photo(32, 5e-5, 10)),
+        ("✨ Krea 2 Full Body (rank 32, 1.5 MP)", _photo(32, 5e-5, 24, "1.5", boost="Face and hair")),
+        ("✨ Krea 2 Multi-Identity (two subjects, 1 MP)", _photo(32, 4e-5, 24, multi=True)),
+        ("✨ Krea 2 5090 Maximum Speed (rank 8, 0.25 MP)", _photo(8, 1e-4, 16, "0.25",
+                                                               area="Early + middle", fast=True)),
         ("✨ Krea 2 LoKR (factor 8, 5e-5)", {**_preset(8, lr=5e-5), "NETWORK_TYPE": "LoKR (Kronecker)",
                                             "LOKR_FACTOR": "8", "ADAPTIVE_LR_MIN": "5e-5", "ADAPTIVE_LR_MAX": "1e-4"}),
         # Style: CAME at a fixed 5e-5, the MOSS-Image Style recipe (Peter, 28 Nov 2026): the style by epoch 20 on a

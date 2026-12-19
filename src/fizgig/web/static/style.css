@@ -3334,3 +3334,10 @@ label[title]:has(.tip-mark) { cursor: help; }
 .k2-lab td, .k2-lab th {white-space:nowrap; border-bottom:1px solid var(--border); padding:6px 10px}
 .k2-lab img {width:100%; height:auto}
 .k2-lab p {overflow-wrap:anywhere; margin:8px 0}
+.k2-review {display:grid; grid-template-columns:repeat(auto-fill,minmax(min(200px,100%),1fr)); gap:12px;
+  max-height:60vh; overflow:auto; padding:4px}
+.k2-photo {border:1px solid var(--border); border-radius:8px; padding:10px; overflow-wrap:anywhere}
+.k2-photo:has(input:not(:checked)) img {opacity:.55}
+.k2-photo img {height:155px; object-fit:contain}
+.k2-photo label {display:flex; justify-content:space-between; cursor:pointer; margin-top:6px}
+.k2-photo input {flex-shrink:0}

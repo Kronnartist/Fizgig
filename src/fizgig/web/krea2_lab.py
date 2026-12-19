@@ -1,11 +1,14 @@
 """Web-facing Krea 2 dataset review, experiment plans and history. No GPU work in the web server."""
 import itertools
 import json
+import shutil
+import tempfile
 from collections import Counter
 from pathlib import Path
 
 from PIL import Image, ImageOps
 
+from fizgig.dataset.masks import folder_names, mask_for
 from fizgig.families import form, launch
 from fizgig.krea2.lab import pictures
 
@@ -73,6 +76,46 @@ def inspect_dataset(folder, values, trigger):
     if repeated:
         rows.append(dict(count=repeated, note="Repeated caption text. Describe what varies between images.", examples=[]))
     return {"total": len(files), "ratios": ratios, "issues": rows}
+
+
+def export_subset(folder, names, ext, root):
+    """Copy only top-level reviewed images and sidecars to a new, private directory."""
+    if not folder or not Path(folder).is_dir() or not isinstance(names, list) or not names:
+        raise ValueError("Select at least one image in the reviewed folder.")
+    if not isinstance(ext, str) or ext.lower() not in (".txt", ".caption", ".cap", ".json"):
+        raise ValueError("Use .txt, .caption, .cap or .json captions for a subset.")
+    source = Path(folder).resolve()
+    if Path(root).resolve().is_relative_to(source):
+        raise ValueError("Select an individual dataset folder before exporting a subset.")
+    allowed = {p.name: p for p in pictures(source)}
+    files = folder_names(source)
+    copies = set()
+    stems = set()
+    for name in names:
+        if not isinstance(name, str) or name not in allowed:
+            raise ValueError("Photo missing or invalid. Review the folder again.")
+        image = allowed[name]
+        if image.stem.casefold() in stems:
+            raise ValueError(f"Two selections share a caption name. Select just one version of {image.stem}.")
+        stems.add(image.stem.casefold())
+        copies.add(image)
+        caption = files.get(image.with_suffix(ext).name.lower())
+        if caption:
+            copies.add(source / caption)
+        mask = mask_for(image, files)
+        if mask:
+            copies.add(Path(mask))
+    if any(not p.is_file() or p.is_symlink() or p.resolve().parent != source for p in copies):
+        raise ValueError("Subset export requires regular local files inside the reviewed folder.")
+    Path(root).mkdir(parents=True, exist_ok=True)
+    target = Path(tempfile.mkdtemp(prefix="Krea2-curated-", dir=root))
+    try:
+        for path in copies:
+            shutil.copyfile(path, target / path.name)
+    except OSError:
+        shutil.rmtree(target, ignore_errors=True)
+        raise
+    return {"folder": str(target), "count": len(stems), "sidecars": len(copies) - len(stems)}
 
 
 def trials(desc, values, grid):

@@ -4912,15 +4912,25 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json({"error": f"{name} is already there."}, 400)
                 os.makedirs(new)
                 return self.json({"ok": True, "path": new})
-            if path in ("/api/krea2/dataset", "/api/krea2/plan", "/api/krea2/queue", "/api/krea2/reports"):
+            if path in ("/api/krea2/dataset", "/api/krea2/plan", "/api/krea2/queue", "/api/krea2/reports",
+                        "/api/krea2/review", "/api/krea2/subset"):
                 from fizgig.web import krea2_lab
                 try:
                     if path == "/api/krea2/reports":
                         return self.json({"runs": krea2_lab.reports(history.runs())})
                     if b.get("family") != "krea2":
                         raise ValueError("Select Krea 2 on Training.")
+                    folder = b.get("image_folder") or ""
+                    if path == "/api/krea2/review":
+                        from fizgig.krea2.curation import review
+                        return self.json(review(folder))
+                    if path == "/api/krea2/subset":
+                        subset = krea2_lab.export_subset(folder, b.get("names"), b.get("ext") or ".txt", UPLOAD_DEFAULT)
+                        word = folder_trigger(folder)
+                        if word:
+                            set_folder_trigger(subset["folder"], word)
+                        return self.json(subset)
                     if path == "/api/krea2/dataset":
-                        folder = b.get("image_folder") or ""
                         return self.json(krea2_lab.inspect_dataset(folder, b.get("values") or {}, folder_trigger(folder)))
                     jobs, summaries = krea2_lab.plan_grid(b, get_family("krea2"), _plan, name_taken)
                     if path == "/api/krea2/queue":

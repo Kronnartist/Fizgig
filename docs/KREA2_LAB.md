@@ -12,15 +12,40 @@ Use **Training → Krea 2 → Krea 2 Lab** in the app window or browser. For an 
 
 The options apply to standard Krea 2 LoRA and LoKR training. Slider and full fine-tune runs use the existing trainer. Identity scoring, early stopping and paired renders are all off by default.
 
+## Review and balance photos
+
+Open **Krea 2 Lab → Review and balance photos** for one subject at a time. The CPU scan checks top-level photos. AdaFace compares each face with the saved Samples references or the single face with the most similar neighbors. A cosine similarity below 0.30 flags a possible identity mismatch. Check the reference names, especially if the folder contains several people. The scan keeps embeddings in memory.
+
+The suggested selection skips possible duplicates, groups, faces it cannot identify and identity warnings. The ranking favors detail and variety across framing, head direction, expression, pose, clothing and backgrounds. A small face, low texture, compression blocks and interpolation patterns can affect the detail assessment. OpenCLIP labels for makeup, smoothing, expressions and poses are guesses. Edge and torso crops can include unrelated objects. Inspect the thumbnails and click through to the originals before exporting.
+
+Set a target count and click **Balance selection**. Adjust individual checkboxes, then choose **Copy selected to new folder**. This creates independent photos, matching captions (.txt, .caption, .cap or .json) and masks in a new `training_data/Krea2-curated-*` folder in this installation. The source stays unchanged. **Use this folder for training** switches the active dataset. You can switch back on Start.
+
+## Photo presets
+
+These are experimental starting points. They use Muon, batch 1, EMA 0.98 and native GQA. They leave scoring and strength calibration off. Choose the preset first, then enable the checks you want.
+
+| Preset | Rank | MP | Learning rate | Epochs | Use |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Identity Ultra | 64 | 1 | 4e-5 | 28 | Face-only boost for mixed portrait distances |
+| Natural Skin | 16 | 1.5 | 3e-5 | 20 | Detailed originals with limited retouching |
+| Identity Flexible | 16 | 1 | 5e-5 | 24 | Early and middle blocks for pose and style experiments |
+| Small Dataset | 8 | 0.75 | 4e-5 | 18 | Lower capacity for a small collection |
+| Large Dataset | 32 | 1 | 5e-5 | 10 | Fewer passes for a large collection |
+| Full Body | 32 | 1.5 | 5e-5 | 24 | Face and hair boost for wider compositions |
+| Multi-Identity | 32 | 1 | 4e-5 | 24 | Two balanced subject folders with Fizgig LoRA Isolation. Supply separate triggers and class words |
+| 5090 Maximum Speed | 8 | 0.25 | 1e-4 | 16 | Quick tests using fixed INT8, early and middle blocks, no loss watch |
+
 ## Reading the scores
 
-Each ordinary preview is compared with the reference faces using AdaFace ViT and with its text using OpenCLIP ViT-B/32 (LAION-2B). The per-epoch values are mean cosine similarities. These are relative signals, not probabilities. CLIP can miss fine prompt details and truncates long text. Extra LoRA strength previews are excluded.
+Each ordinary preview is compared with the reference faces using AdaFace ViT and with its text using OpenCLIP ViT-B/32 (LAION-2B). The per-epoch values are mean cosine similarities. These are relative signals, not probabilities. CLIP can miss fine prompt details and truncates long text. The ordinary checkpoint ranking uses strength 1.00. The calibration results have a separate ranking.
 
 The report recommends separate epochs for likeness, prompt match and balance. **Balance = 0.5 × face similarity + image/text similarity.** This weighting and the decline thresholds below are heuristics. Inspect the samples before choosing a deployment checkpoint. Scores are grouped by prompt, references and sampling settings. A missing face skips the check. Unavailable scoring models disable scoring for the run while training continues.
 
 **Stop on sustained decline** is optional and requires scoring. Starting at epoch 6, three consecutive comparable checks after the best epoch must each be down by at least 0.015 in balance and either 0.02 in prompt match or 0.04 in likeness. A plateau alone never triggers a stop. A changed recipe or failed check breaks the streak. Early stopping waits for a local epoch boundary outside a shared training round. Pause takes priority. The normal final model and any requested end state reflect the last completed epoch. The recommended earlier checkpoint keeps its numbered filename.
 
-**RAW and Turbo** uses the same training weights, first prompt, canvas and seed. RAW runs without the Turbo adapter for 28 steps at CFG 4.5. Turbo uses your current Samples recipe. Both renders run locally, even when a preview helper is available. This adds a full guided render per validation round. When paired, the scores refer to the regular Turbo previews. Open the comparison for a visual check of RAW.
+**Compare RAW and Turbo** pairs the first prompt visually. RAW runs without the Turbo adapter for 28 steps at CFG 4.5. Turbo uses your Samples recipe. With **Recommend an identity checkpoint** enabled, both modes render all prompts at matching seeds and canvas sizes. Results show separate picks for balance, likeness and prompt match. A warning highlights different best epochs. A missed face in one mode leaves the other score available. Paired early stopping needs sustained declines in both modes.
+
+**Find the best LoRA strength** includes scoring and comparison. Use Turbo Samples with a fixed nonzero seed. Whenever either mode sets a new best balance at 1.00, both modes test the current checkpoint at 0.50, 0.65, 0.80, 0.90, 1.00 and 1.20. The existing 1.00 renders are reused. This adds ten renders per prompt on each shortlisted epoch and can take longer than training. Start with one clear portrait prompt. **Refresh results** shows each mode’s best measured checkpoint and strength. The sweep adjusts the trained LoRA, leaving the Turbo adapter strength and your settings alone.
 
 Reports live under `<output>/krea2_lab/<run>/report.json`, alongside the RAW images and paired PNGs. They contain prompts, reference filenames and measured settings. They are separate from the training checkpoints. Remove this folder separately when clearing an experiment.
 

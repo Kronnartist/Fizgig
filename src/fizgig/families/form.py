@@ -465,7 +465,11 @@ def form(desc):
                  "Requires identity scoring. End after three comparable declines from the best, from epoch 6. "
                  "Keeps the best numbered checkpoint and saves the current state normally.", default=False),
             _row("KREA2_PAIR", "Krea 2 • Compare RAW and Turbo", "check",
-                 "Also render the first Turbo sample with RAW at 28 steps, CFG 4.5. Adds time at each saved preview.", default=False),
+                 "Compare the first prompt at 28 steps, CFG 4.5. With scoring, render all prompts and rank both modes.", default=False),
+            _row("KREA2_CALIBRATE", "Krea 2 • Find the best LoRA strength", "check",
+                 "Includes scoring and RAW comparison. Needs fixed-seed Turbo Samples with a visible face. "
+                 "Whenever either mode sets a new best, render five more strengths per mode and prompt. "
+                 "This can take much longer than training. Results appear in Krea 2 Lab.", default=False),
         ]
     if desc.training_maps:
         params.append(_row("TRAINING_MAPS", "Training maps (watch what your LoRA is learning)",
@@ -1339,7 +1343,7 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
     checkpoint (Klein's Distilled) is."""
     hidden, disabled, notes, force, actions = set(), set(), {}, {}, {}
     if desc.key == "krea2" and _kind(desc, values) != "standard":
-        hidden.update(("KREA2_PROFILE", "KREA2_SCORE", "KREA2_STOP", "KREA2_PAIR"))
+        hidden.update(("KREA2_PROFILE", "KREA2_SCORE", "KREA2_STOP", "KREA2_PAIR", "KREA2_CALIBRATE"))
     disabled_choices = {}                         # {key: {choice: why}}: single choices greyed in a row of pills
     poll = False                                  # something is under way (a download): the page asks again soon
     ck_turbo = False                              # previews on a preview checkpoint that takes the Turbo LoRA
@@ -1943,7 +1947,8 @@ def inputs(desc, values, *, models, python, repo_dir, image_folder, cache_root, 
         blocks_swap=s("BLOCKS_SWAP"), enable_cache=b("ENABLE_CACHE"), resuming=bool(s("RESUME_TRAINING")),
         block_swap_ring_size=s("SWAP_RING_SIZE") if desc.swap_ring_size else "2 (default)",
         native_gqa=b("NATIVE_GQA"),
-        krea2_lab=[k.lower() for k in ("PROFILE", "SCORE", "STOP", "PAIR") if b("KREA2_" + k)]
+        krea2_lab=[k.lower() for k in ("PROFILE", "SCORE", "STOP", "PAIR", "CALIBRATE")
+                   if b("KREA2_" + k) or (k in ("SCORE", "PAIR") and b("KREA2_CALIBRATE"))]
                   if desc.key == "krea2" and kind == "standard" else [],
         send_only_swap=bool(send_only_swap),
         loss_watch={"detect": b("KREA2_LOSS_WATCH") and desc.loss_watch,

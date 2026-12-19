@@ -17,6 +17,7 @@ function krea2Lab() {
   async function request(action, data, draw) {
     const id = ++ticket;
     output.replaceChildren(hint("Working…"));
+    if (action === "review") output.append(hint("Running face and image analysis locally on CPU. Large folders can take several minutes."));
     try {
       const r = await api("/api/krea2/" + action, data);
       if (id === ticket) {
@@ -36,6 +37,68 @@ function krea2Lab() {
         output.append(el("p", {}, el("strong", {text: issue.count + " · "}), issue.note,
           issue.examples.length ? hint(issue.examples.join(", ")) : null));
       }
+    });
+  }
+  function review() {
+    const {family, image_folder} = runBody();
+    const ext = S.values.DATASET_CAPTION_EXT || ".txt";
+    request("review", {family, image_folder}, r => {
+      const eligible = r.rows.filter(row => row.rank).length;
+      const count = el("input", {type: "number", min: 1, max: eligible, value: eligible});
+      const summary = el("strong");
+      const status = el("div", {role: "status"});
+      const grid = el("div", {class: "k2-review"});
+      const entries = r.rows.map(row => {
+        const check = el("input", {type: "checkbox", checked: !!row.rank, onchange: update});
+        const card = el("div", {class: "k2-photo"},
+          el("a", {href: mediaUrl(row.path), target: "_blank", rel: "noopener"},
+            el("img", {loading: "lazy", alt: row.name, src: mediaUrl(row.path).replace("/api/media?", "/api/thumb?")})),
+          field(row.name, check), hint(row.tags.join(" · ")),
+          hint((row.rank ? "Pick " + row.rank : "Review") +
+            (row.identity == null ? "" : " · Face " + row.identity.toFixed(3))),
+          row.flags.length ? el("p", {text: row.flags.join(" · ")}) : null);
+        grid.append(card);
+        return {row, check};
+      });
+      const selected = () => entries.filter(e => e.check.checked).map(e => e.row);
+      function update() {
+        const rows = selected();
+        const coverage = ["framings", "angles", "expressions", "poses"].map((label, i) =>
+          new Set(rows.map(row => row.tags[i]).filter(tag => tag !== "unknown")).size + " " + label);
+        summary.textContent = rows.length + " / " + r.rows.length + " selected · " + coverage.join(" · ");
+        save.disabled = !rows.length;
+      }
+      function choose(test) {
+        for (const {row, check} of entries) check.checked = !!test(row);
+        update();
+      }
+      const save = button("Copy selected to new folder", async () => {
+        save.disabled = true;
+        status.replaceChildren(hint("Copying photos, captions and masks…"));
+        try {
+          const names = selected().map(row => row.name);
+          const result = await api("/api/krea2/subset", {family, image_folder, ext, names});
+          status.replaceChildren(hint("Copied " + result.count + " photos and " + result.sidecars +
+            " sidecars to " + result.folder), button("Use this folder for training", () => {
+              const folder = $("imageFolder");
+              folder.value = result.folder;
+              folder.dispatchEvent(new Event("change"));
+            }));
+        } catch (e) {
+          status.replaceChildren(hint(e.message));
+        } finally {
+          update();
+        }
+      });
+      output.append(hint(image_folder + " · Face references from Samples or the most common face · " +
+          (r.references.join(", ") || "None found")),
+        hint("Treat every label as a suggestion. Click a photo to inspect it. Balanced picks favor variety and skip " +
+          "likely repeats, unclear faces, groups and possible identity mismatches. You can include any readable photo."),
+        line(field("Target size", count), button("Balance selection", () =>
+          choose(row => row.rank && row.rank <= Math.floor(Number(count.value)))), button("Select all", () => choose(() => true)),
+          button("Clear", () => choose(() => false))), line(summary), grid, line(save), status);
+      for (const error of r.errors) output.append(hint(error.name + " · " + error.error));
+      update();
     });
   }
   function results() {
@@ -62,10 +125,11 @@ function krea2Lab() {
         output.append(hint("Highest balance across " + group.length + " matching completed runs · " + lead.name +
           " · " + pick(lead.epoch) + " · " + fmt(lead.balance)));
       }
-      output.append(table(["Run", "Rank", "LR", "Blocks", "Best", "Balance", "Latest ms/step", "Peak GiB"],
+      output.append(table(["Run", "Rank", "LR", "Blocks", "Best RAW", "Best Turbo", "Best preview", "Balance", "Latest ms/step", "Peak GiB"],
         r.runs.map(d => {
           const best = d.checks.find(c => c.epoch === d.best);
-          return [d.name, d.settings.rank, d.settings.lr, d.settings.blocks.length || "All", pick(d.best),
+          return [d.name, d.settings.rank, d.settings.lr, d.settings.blocks.length || "All",
+            pick(d.modes?.raw?.best), pick(d.modes?.turbo?.best), pick(d.best),
             fmt(best?.balance), d.profile.at(-1)?.ms ?? "—",
             d.profile.length ? Math.max(...d.profile.map(p => p.reserved)) : "—"];
         })));
@@ -76,7 +140,30 @@ function krea2Lab() {
         details.append(hint([cfg.gpu, cfg.precision, cfg.native_gqa ? "Native GQA" : "", cfg.optimizer, cfg.swap + " swapped", "Seed " + cfg.seed,
           cfg.compact ? "Compact transfers" : "", cfg.blocks.join(", ")].filter(Boolean).join(" · ")));
         if (d.stopped) details.append(hint("Early stop at epoch " + d.stopped + "."));
-        if (d.best) {
+        const modes = Object.entries(d.modes || {});
+        const title = mode => mode === "raw" ? "RAW" : "Turbo";
+        if (modes.length) {
+          if (d.divergent) details.append(el("strong", {text: "RAW and Turbo favor different checkpoints."}));
+          details.append(table(["Mode at 1.00", "Best balance", "Best face", "Best prompt", "Trend"],
+            modes.map(([mode, m]) => [title(mode), pick(m.best), pick(m.likeness), pick(m.adherence),
+              m.declining ? "Possible overtraining" : "—"])));
+          for (const [mode, p] of Object.entries(d.calibrated || {})) {
+            details.append(el("strong", {text: title(mode) + " · " + d.name + "-" +
+              String(p.epoch).padStart(6, "0") + ".safetensors · LoRA strength " + p.strength.toFixed(2)}),
+              hint("Face " + fmt(p.face) + " · CLIP " + fmt(p.clip) + " · Balance " + fmt(p.balance)));
+          }
+          const rows = d.checks.flatMap(c => Object.entries(c.modes || {}).map(([mode, m]) =>
+            [pick(c.epoch), title(mode), fmt(m.face), fmt(m.clip), fmt(m.balance), c.recipe.seeds.join(", ")]));
+          details.append(table(["Epoch", "Mode", "Face", "CLIP", "Balance", "Seeds"], rows));
+          for (const c of d.checks) {
+            if (!c.grid) continue;
+            const scores = Object.entries(c.grid).flatMap(([mode, grid]) => grid.map(p =>
+              [title(mode), p.strength.toFixed(2), fmt(p.face), fmt(p.clip), fmt(p.balance), p.error || ""]));
+            details.append(el("details", {}, el("summary", {text: pick(c.epoch) + " · Strength scores"}),
+              table(["Mode", "Strength", "Face", "CLIP", "Balance", "Notes"], scores)));
+          }
+        }
+        if (d.best && modes.length < 2) {
           details.append(el("strong", {text: "Recommended · " + d.name + "-" +
             String(d.best).padStart(6, "0") + ".safetensors"}),
             hint("Likeness " + pick(d.likeness) + " · Prompt match " + pick(d.adherence) +
@@ -88,11 +175,11 @@ function krea2Lab() {
         }
         if (d.profile.length) details.append(table(["Epoch", "Steps", "Seconds", "ms/step", "Allocated GiB", "Reserved GiB"],
           d.profile.map(p => [p.epoch, p.steps, p.seconds, p.ms, p.allocated, p.reserved])));
-        if (d.checks.length) details.append(table(["Epoch", "Face", "CLIP", "Balance", "Steps", "CFG", "Turbo", "Seeds"],
+        if (d.checks.length && !modes.length) details.append(table(["Epoch", "Face", "CLIP", "Balance", "Steps", "CFG", "Turbo", "Seeds"],
           d.checks.map(c => [c.epoch, fmt(c.face), fmt(c.clip), fmt(c.balance), c.recipe.steps,
             c.recipe.cfg, c.recipe.turbo, c.recipe.seeds.join(", ")])));
         for (const c of d.checks) {
-          for (const message of [c.score_error, c.pair_error]) if (message) details.append(hint(pick(c.epoch) + " · " + message));
+          for (const message of [c.score_error, c.raw_error, c.pair_error, ...Object.values(c.grid_errors || {})]) if (message) details.append(hint(pick(c.epoch) + " · " + message));
           if (c.pair) details.append(el("details", {}, el("summary", {text: pick(c.epoch) + " · RAW and Turbo"}),
             el("a", {href: mediaUrl(c.pair), target: "_blank", rel: "noopener"},
               el("img", {loading: "lazy", src: mediaUrl(c.pair), alt: "RAW on the left and Turbo on the right"}))));
@@ -122,8 +209,11 @@ function krea2Lab() {
   }
   body.append(hint("For a person, try the Identity 5090 preset. Enable scoring or RAW comparison in the training settings below. " +
     "Use a fixed seed and a sample showing the face in a new pose or setting."),
-    line(button("Check dataset", inspect), button("Refresh results", results)),
-    hint("The dataset check reads top-level images and captions without modifying them."),
+    line(button("Check dataset", inspect), button("Review and balance photos", review), button("Refresh results", results)),
+    hint("Review one subject per folder. Photos stay local. First use may download face models and OpenCLIP (~605 MB). " +
+      "Copying creates an independent subset under training_data and leaves your source files alone."),
+    hint("Enable scoring and RAW comparison together for separate epoch picks. Find the best LoRA strength includes " +
+      "both and adds ten renders per prompt whenever either mode sets a new best."),
     el("details", {}, el("summary", {text: "Plan a LoRA experiment"}),
       hint("One run per combination, up to 12. Alpha matches rank. Rates are constant, without per-image adjustments or recaptioning. Each run profiles performance, " +
         "saves every epoch and previews every epoch if Samples are on. Other settings come from the current form."),
