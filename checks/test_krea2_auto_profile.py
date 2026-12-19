@@ -35,6 +35,16 @@ def run(tmp_path):
     return rec
 
 
+def test_v4_compares_only_valid_saved_epochs(run, tmp_path):
+    job = select.prepare(run, compare=True)
+    assert [(c["epoch"], c["strength"]) for c in job["checkpoints"]] == [(2, 1.2), (3, 1.)]
+    select.configure(job, dict(version=4, kind="person"))
+    assert len(job["auto"]["screen_scenes"]) == 4
+    (tmp_path / "Sample-000003.safetensors").unlink()
+    with pytest.raises(ValueError, match="two or more"):
+        select.prepare(run, compare=True)
+
+
 def test_selection(run, tmp_path):
     job = select.prepare(run)
     assert job["auto"]["strength"] == 1.2 and job["auto"]["epoch"] == 2

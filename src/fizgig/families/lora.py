@@ -354,12 +354,16 @@ class FamilyLoRA:
         return w
 
     # ---- trainable ------------------------------------------------------------------------------
-    def add_trainable(self, rank, alpha, blocks=None, kind="lora", factor=8):
+    def add_trainable(self, rank, alpha, blocks=None, kind="lora", factor=8, *, krea2_attention_only=False):
         """blocks: optional set of block ids to train (None = every target). kind "lokr": a Kronecker adapter per
         Linear (w1 about factor x factor, full w2); rank / alpha do not apply to it. The adapter is fp32 unless the
         description's trainable_dtype says otherwise (H3's old trainer trained its LoRA in bf16)."""
         tdt = {"bf16": torch.bfloat16}.get(getattr(self.desc, "trainable_dtype", "fp32"), torch.float32)
+        if krea2_attention_only and (self.desc.key != "krea2" or kind != "lora"):
+            raise ValueError("Attention only requires a standard Krea 2 LoRA.")
         for full, w in self.wrapped.items():
+            if krea2_attention_only and not full.endswith((".attn.wq", ".attn.wk", ".attn.wv", ".attn.wo", ".attn.gate")):
+                continue
             if full not in self.targets:
                 continue                    # extra Linears wrapped for a frozen file are never trained
             if blocks is None or self.driver.block_of(full) in blocks:
@@ -367,6 +371,8 @@ class FamilyLoRA:
                     w.add_lokr(TRAINABLE, True, factor, trainable_dtype=tdt)
                 else:
                     w.add(TRAINABLE, rank, alpha, True, trainable_dtype=tdt)
+        if krea2_attention_only and not any(TRAINABLE in w.adapters for w in self.wrapped.values()):
+            raise ValueError("Select at least one Krea 2 image or text attention block.")
         self.rank, self.alpha, self.kind, self.factor = rank, alpha, kind, factor
         self._trainable_scale = {full: w.scales[TRAINABLE] for full, w in self.wrapped.items()
                                  if TRAINABLE in w.adapters}

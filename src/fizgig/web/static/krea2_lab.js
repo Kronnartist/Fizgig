@@ -2,7 +2,7 @@
 
 // The fork guide only navigates. It never changes form values, queues work or starts a scan.
 const k2Options = [
-  ["PROFILE", "Profiling"], ["SCORE", "Identity scoring"], ["PAIR", "RAW + Turbo"],
+  ["ATTENTION_ONLY", "Attention only"], ["PROFILE", "Profiling"], ["SCORE", "Identity scoring"], ["PAIR", "RAW + Turbo"],
   ["STOP", "Early stop"], ["CALIBRATE", "Top 3 after training"], ["VALIDATION", "Validation"],
   ["IDENTITY_FIRST", "Likeness first"], ["IDENTITY_PROMPTS", "Pinned prompts"],
   ["SMART", "Protect prompt fit"], ["OVERNIGHT", "Overnight"],
@@ -10,6 +10,8 @@ const k2Options = [
 
 const k2Presets = [
   ["Identity 5090", "Start here for portraits. Rank 32 trains all blocks at 1 MP."],
+  ["Attention Identity", "Experimental rank 32. Compare with Identity 5090 on the same images and seeds."],
+  ["Attention Capacity", "Experimental rank 64. Compare with Attention Identity to isolate the effect of rank."],
   ["Identity Ultra", "Rank 64 gives the LoRA more capacity. Face boost puts extra weight on facial detail."],
   ["Natural Skin", "A lower learning rate and 1.5 MP target suit detailed, lightly retouched photos."],
   ["Identity Flexible", "Try early and middle blocks when you want to vary poses and styling."],
@@ -113,7 +115,7 @@ function k2IdentityState(available, scoring) {
         if (field.disabled || field.readOnly || field.value.trim()) return;
         field.value = [
           "{trigger}, close portrait facing the camera, neutral expression, soft daylight, plain background --seed 1234",
-          "{trigger}, waist-up three-quarter portrait, slight smile, dark jacket, outdoors in open shade --seed 1235",
+          "{trigger}, waist-up photograph of one person, head turned 45 degrees to the left in three-quarter view, both eyes visible, dark jacket, hands on hips, outdoors in open shade --seed 1235",
           "{trigger}, side profile portrait facing left, hair behind the ear, soft window light --seed 1236",
         ].join("\n");
         field.dispatchEvent(new Event("input", {bubbles: true}));
@@ -229,7 +231,22 @@ function k2TrainingHealth(run) {
   const label = "E" + (first?.epoch ?? latest.epoch) + " to E" + latest.epoch +
     " · " + latest.count + " prompt" + (latest.count === 1 ? "" : "s") +
     " per check · Separate scales · White ring marks the protected pick at 1.00";
-  return el("section", {class:"k2-health"}, head, grid, el("small", {text:label}), top,
+  const review = el("div", {class:"k2-checkpoints"});
+  const d = run.diagnostics, timing = run.timing;
+  if (d?.mode === h.mode && d.epoch === latest.epoch) {
+    if (d.prompts.length) review.append(el("strong", {text:"View checks · E" + d.epoch}));
+    for (const p of d.prompts) {
+      review.append(el("details", {}, el("summary", {text:"#"+p.index+" · "+(p.view || "unknown")+
+        " · ID "+fmt(p.face)+" · Prompt "+fmt(p.clip)+" · Best ID E"+p.peak+" ("+fmt(p.gap)+" from best)"}),
+        el("small", {text:p.prompt || "Prompt unavailable"})));
+    }
+    for (const text of d.warnings) review.append(el("p", {class:"k2-health-state caution", text}));
+    review.append(el("small", {text:"Studio comparison candidates at 1.00 · "+
+      d.candidates.map(p => "E"+p.epoch+" "+p.role).join(" · ")+". Saved files are verified at dispatch."}));
+  }
+  if (timing?.seconds) review.append(el("p", {text:timing.seconds+" s per epoch · "+timing.peak+" GiB peak reserved"+
+    (run.result === "running" && timing.remaining ? " · ~"+Math.ceil(timing.remaining/60)+" min training left, excluding previews and calibration" : "")}));
+  return el("section", {class:"k2-health"}, head, grid, el("small", {text:label}), top, review,
     el("p", {text:reason}), run.objective !== "protected" ?
       el("small", {text:"Retrospective comparison only. The original training recommendation is unchanged."}) : null);
 }
@@ -279,7 +296,7 @@ function krea2Lab() {
   }
   function inspect() {
     request("dataset", runBody(), r => {
-      output.append(el("strong", {text: r.total + " images · " +
+      output.append(el("strong", {text: r.total + " images · " + (r.masked || 0) + " masks · " +
         Object.entries(r.ratios).map(([k, v]) => v + " " + k).join(" · ")}));
       if (!r.issues.length) output.append(hint("No issues found in the checks run."));
       for (const issue of r.issues) {
@@ -305,6 +322,8 @@ function krea2Lab() {
           field(row.name, check), hint(row.tags.join(" · ")),
           hint((row.rank ? "Pick " + row.rank : "Review") +
             (row.identity == null ? "" : " · Face " + row.identity.toFixed(3))),
+          row.weight_hint ? hint("Angle weight suggestion ×" + row.weight_hint.toFixed(2)) : null,
+          row.group_size > 1 ? hint(row.group_size + " related photos") : null,
           row.flags.length ? el("p", {text: row.flags.join(" · ")}) : null);
         grid.append(card);
         return {row, check};
@@ -339,6 +358,17 @@ function krea2Lab() {
           update();
         }
       });
+      const advice = r.advice;
+      if (advice?.suggested.length) {
+        output.append(hint("Suggested references · " + advice.suggested.join(", ") +
+          ". Angle weights are suggestions only. Review related photos before splitting."));
+        if (advice.missing.length) output.append(hint("Missing among eligible faces · " + advice.missing.join(", ")));
+        if (advice.held.length) output.append(button("Exclude suggested references and related photos (" + advice.held.length + ")", () => {
+          for (const {row, check} of entries) if (advice.held.includes(row.name)) check.checked = false;
+          update();
+          status.replaceChildren(hint("Review the selection before copying. Recheck after using Balance or Select all. Use the originals for a separate test."));
+        }));
+      }
       output.append(hint(image_folder + " · Face references from Samples or the most common face · " +
           (r.references.join(", ") || "None found")),
         hint("Treat every label as a suggestion. Click a photo to inspect it. Balanced picks favor variety and skip " +
@@ -508,9 +538,10 @@ function krea2Lab() {
   const areaRow = S.fam.form.sections.flatMap(s => s.rows).find(r => r?.key === "TARGET_LAYERS");
   const areas = (areaRow?.choices || []).filter(a => a !== "Custom").map((name, i) =>
     [name, el("input", {type: "checkbox", checked: i === 0})]);
+  const compareAttention = el("input", {type:"checkbox"}), compareDop = el("input", {type:"checkbox"});
   function plan() {
     const snapshot = JSON.parse(JSON.stringify({...runBody(), grid: {ranks: ranks.value, rates: rates.value,
-      epochs: epochs.value, areas: areas.filter(([, box]) => box.checked).map(([a]) => a)}}));
+      epochs: epochs.value, compare_dop: compareDop.checked, compare_attention: compareAttention.checked, areas: areas.filter(([, box]) => box.checked).map(([a]) => a)}}));
     request("plan", snapshot, r => {
       output.append(table(["Run", "Rank", "LR", "Area", "Epochs"],
         r.jobs.map(j => [j.name, j.rank, j.lr, j.area, j.epochs])),
@@ -533,6 +564,9 @@ function krea2Lab() {
       hint("One run per combination, up to 12. Alpha matches rank. Rates are constant, without per-image adjustments or recaptioning. Each run profiles performance, " +
         "saves every epoch and previews every epoch if Samples are on. Other settings come from the current form."),
       line(field("Ranks", ranks), field("Learning rates", rates), field("Epochs per run", epochs)),
+      line(field("Compare all modules with attention only at each rank", compareAttention),
+        field("Compare output preservation (DOP) on and off", compareDop)),
+      hint("These comparisons disable early stop and overnight profiling. DOP needs a single subject, trigger and class in Subjects."),
       line(areas.map(([name, box]) => field(name, box))), button("Preview experiment", plan)), output);
   return card;
 }

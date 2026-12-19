@@ -1217,7 +1217,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                  background_kept="1", face_weight=1.0, face_area="face", face_cycle="1:0", face_until="0:0",
                  caption_dropout=0.0, stage_dataset_config=None, stage_until=0.3, stage_blend=0.1,
                  batch_size_auto=False, send_only_swap=False, krea2_lab="", krea2_folder="",
-                 krea2_raw_every=None, krea2_identity_count=0, krea2_identity_first=False):
+                 krea2_raw_every=None, krea2_identity_count=0, krea2_identity_first=False, krea2_attention_only=False):
     desc = get_family(family)
     if desc is None or not desc.training_ready:
         raise RuntimeError(f"unknown or untrainable family {family!r}")
@@ -1231,6 +1231,16 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
     driver = desc.load_driver()
     driver.set_options(dict(family_options or {}))      # before the data: an option may shape the dataset
     lab_flags = set(filter(None, krea2_lab.split(","))) if family == "krea2" and not share_worker else set()
+    if krea2_attention_only and (family != "krea2" or network_type != "lora" or finetune or slider_pairs or slider_prompts):
+        raise ValueError("Attention only is for standard Krea 2 LoRA training.")
+    if family == "krea2" and resume_state_dir and not finetune:
+        manifest = os.path.join(resume_state_dir, "training_state.json")
+        previous = False
+        if os.path.isfile(manifest):
+            with open(manifest, encoding="utf-8") as f:
+                previous = json.load(f).get("krea2_attention_only", False)
+        if previous != krea2_attention_only:
+            raise ValueError("Keep Attention only unchanged on resume or start a fresh LoRA.")
     if lab_flags and (finetune or slider_pairs or slider_prompts):
         raise ValueError("Krea 2 Lab is for standard LoRA and LoKR runs.")
     if krea2_raw_every is not None and krea2_raw_every < 0:
@@ -2048,7 +2058,8 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                 raise RuntimeError(f"--train_blocks: {', '.join(unknown)} are not {desc.display_name} blocks")
             blocks = set(train_blocks)
             logger.info(f"[blocks] the LoRA trains {len(blocks)} of {len(known)} blocks only: {', '.join(train_blocks)}")
-        net.add_trainable(network_dim, network_alpha, blocks=blocks, kind=network_type, factor=lokr_factor)
+        net.add_trainable(network_dim, network_alpha, blocks=blocks, kind=network_type, factor=lokr_factor,
+                          krea2_attention_only=krea2_attention_only)
     def render_bank():
         """The practice bank: the base model's own renders of the neutral prompt (adapter at 0, training adapter
         off, the speed LoRA on when it is loaded), decoded and re-encoded into training latents."""
@@ -2344,6 +2355,8 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                 md.update({"ss_slider_diff_weight": f"{float(slider_diff_weight):g}"})
         if train_blocks:
             md.update({"ss_train_blocks": ",".join(train_blocks)})
+        if krea2_attention_only:
+            md["ss_krea2_targets"] = "attention"
         if masked_training:
             md.update({"ss_masked_training": "True", "ss_mask_floor": f"{float(mask_floor):g}",
                        "ss_masked_images": str(masked_images)})
@@ -2372,6 +2385,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             _spec = {
                 "family": desc.key, "finetune": bool(finetune),
                 "network": {"type": network_type, "rank": int(network_dim), "alpha": float(network_alpha),
+                            **({"attention_only": True} if krea2_attention_only else {}),
                             "lokr_factor": int(lokr_factor) if network_type == "lokr" else None},
                 "optimizer": {"type": str(optimizer_type), "learning_rate": float(learning_rate),
                               "adaptive_lr": bool(adaptive_lr),
@@ -2425,7 +2439,8 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                 "gpu": torch.cuda.get_device_name() if torch.cuda.is_available() else "CPU",
                 "compact": getattr(driver, "compact_transfer", False), "precision": precision, "swap": blocks_to_swap,
                 "native_gqa": native_gqa, "optimizer": optimizer_type, "network": network_type,
-                "rank": network_dim, "lr": learning_rate, "blocks": sorted(train_blocks or []), "seed": seed,
+                "rank": network_dim, "lr": learning_rate, "attention_only": krea2_attention_only, "epochs": max_train_epochs,
+                "blocks": sorted(train_blocks or []), "seed": seed,
                 "pinned": krea2_identity_count,
             }, raw_every=krea2_raw_every, identity_first=krea2_identity_first,
                 trigger=str(metadata_trigger_phrase or trigger_word or dop_trigger or "").strip(" ,"))
@@ -2665,6 +2680,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                        "look": (ls or preview_lora_strength) if look_on else 0.0,
                        "strengths": list(sample_strengths) if epoch > 0 else [],
                        "network": {"dim": network_dim, "alpha": network_alpha, "type": network_type,
+                                   **({"attention_only": True} if krea2_attention_only else {}),
                                    "factor": lokr_factor, "blocks": sorted(train_blocks) if train_blocks else None},
                        "options": dict(family_options or {}),
                        "precision": precision, "context": [context_lora_path, context_lora_strength]
@@ -2876,6 +2892,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                 _save_state(output_dir, output_name, net, optimizer, epoch=epoch, global_step=global_step,
                             arch_id=arch, ema=ema,
                             extra={"learning_rate": box_learning_rate,
+                                   **({"krea2_attention_only": True} if krea2_attention_only else {}),
                                    **({"adaptive_lr_state": adaptive.state_dict()} if adaptive else {}),
                                    **({"batch_size": bsz} if bsz > 1 else {})})
                 return True
@@ -3738,6 +3755,7 @@ def setup_parser():
                         "key/value heads)")
     p.add_argument("--krea2_identity_count", type=int, default=0,
                    help="Score only the first N fixed identity prompts. Samples edits replace the remaining prompts.")
+    p.add_argument("--krea2_attention_only", action="store_true", help="Krea 2 LoRA attention projections and gates only")
     p.add_argument("--krea2_identity_first", action="store_true",
                    help="Rank by AdaFace with CLIP as a tie-breaker. Stop only on sustained likeness decline.")
     p.add_argument("--krea2_raw_every", type=int, metavar="N",
@@ -4004,7 +4022,7 @@ def main():
         slider_guidance=a.slider_guidance, slider_anchors=a.slider_anchors or (),
         slider_anchor_weight=a.slider_anchor_weight, slider_bank=a.slider_bank, slider_bank_res=a.slider_bank_res,
         krea2_lab=a.krea2_lab, krea2_folder=a.krea2_folder, krea2_raw_every=a.krea2_raw_every,
-        krea2_identity_count=a.krea2_identity_count, krea2_identity_first=a.krea2_identity_first,
+        krea2_attention_only=a.krea2_attention_only, krea2_identity_count=a.krea2_identity_count, krea2_identity_first=a.krea2_identity_first,
         train_blocks=[b.strip() for b in a.train_blocks.split(",") if b.strip()] or None,
         metadata_title=a.metadata_title, metadata_author=a.metadata_author,
         metadata_description=a.metadata_description, metadata_license=a.metadata_license,

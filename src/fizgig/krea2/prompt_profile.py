@@ -31,7 +31,7 @@ class Scorer:
             from fizgig.face_utils import FaceEmbedder
             self.face = FaceEmbedder("adaface")
         self.text = {}
-        for i, scene in enumerate(job["auto"]["scenes"], 1):
+        for i, scene in enumerate(job["auto"]["scenes"] + job["auto"].get("screen_scenes", []), 1):
             for text in (scene["prompt"], scene["contrast"]):
                 if text and text not in self.text:
                     # The CLIP tokenizer otherwise silently truncates the requested details.
@@ -149,6 +149,8 @@ def compare(original, candidate, scenes, *, start=0, require_gain=True):
         if why not in reasons:
             reasons.append(why)
 
+    if any(r.get("copy") for r in candidate):
+        fail("Possible training photo copy")
     if any("reverse_of" in scene for scene in scenes[start:]):
         old_response, new_response = responses(original, scenes), responses(candidate, scenes)
         seeds = defaultdict(set)
@@ -253,17 +255,31 @@ def optimize(engine, job, stats, progress, live, scorer=None, judge=None):
     """Run in the normal Studio worker. Closing an interrupted run preserves its journal."""
     from fizgig.krea2.profile_runtime import Runtime
     data = dict(job["auto"])
+    copies = None
+    if data["version"] == 4:
+        import hashlib
+        from .dataset_review import CopyIndex
+        copies = CopyIndex(job["training_folder"])
+        if not copies.names:
+            raise ValueError("No readable training photos for V4 copy checks.")
+        job["photo_signature"] = [copies.names, hashlib.sha256(copies.images.tobytes()).hexdigest()]
+        data.update(indexed=len(copies.names), dataset_size=copies.total)
     runtime = Runtime(engine, job, data)
     completed = False
     try:
-        result = _search(engine, job, stats, progress, live, scorer, judge, data, runtime)
+        result = _search(engine, job, stats, progress, live, scorer, judge, data, runtime, copies)
+        if data.get("studio") and not data.get("recommendations"):
+            initial = job["checkpoints"][0]
+            if initial["epoch"] != data["studio_epoch"]:
+                data.update(epoch=initial["epoch"], use_at=initial["strength"],
+                            reason=f"No validated upgrade. Keep Lab E{initial['epoch']}. " + data.get("reason", ""))
         completed = not result.get("retry")
         return result
     finally:
         runtime.close(completed)
 
 
-def _search(engine, job, stats, progress, live, scorer, judge, data, runtime):
+def _search(engine, job, stats, progress, live, scorer, judge, data, runtime, copies=None):
     from fizgig.families.workbench import PRIMARY
 
     spec, size = job["auto"], job["size"]
@@ -279,7 +295,7 @@ def _search(engine, job, stats, progress, live, scorer, judge, data, runtime):
     engine.turbo_preview = False
     engine.int8_attention = False
     stop = spec.get("audit_start", len(scenes))
-    runtime.prepare([text for scene in scenes for text in
+    runtime.prepare([text for scene in scenes + spec.get("screen_scenes", []) for text in
                      (f"{trigger}, {scene['prompt']}", scene["prompt"])], size)
     grid = strength_grid(scale)
     screening = [(i, seed) for i in (0, 1) for seed in search]
@@ -289,6 +305,9 @@ def _search(engine, job, stats, progress, live, scorer, judge, data, runtime):
     probes, trials, thumbs = [], [], {}
     audit_cost = 2 * (len(scenes) - stop) * (2 if spec["depth"] == "ultimate" else 1)
     total += audit_cost * (1 + limit)
+    if copies:
+        from . import studio_check
+        total += len(spec["screen_scenes"]) * 2 * len(studio_check.SEEDS) * (1 + len(job["checkpoints"]))
     data.update(size=size, model=Path(job["plan"]["dit_path"]).name, renders=0, exports=[],
                 probes=probes, trials=trials, thumbs=thumbs, references=scorer.views, use_at=scale)
     originals = {}
@@ -302,12 +321,18 @@ def _search(engine, job, stats, progress, live, scorer, judge, data, runtime):
 
     def measure(image, scene, i, seed, plain):
         row = scorer(image, scene)
+        if copies:
+            row["copy"] = copies.match(image)
         row.update(scene=i, seed=seed, plain=plain, valid=complete(row, scene))
         return row, _thumb(image, 320)
 
-    def render_group(s, tasks, label, save=None, baseline=False, baked=None):
+    def render_group(s, tasks, label, save=None, baseline=False, baked=None, pool=None):
         """One frame of lookahead. The scorer runs on the CPU while the next image renders."""
+        nonlocal total
+        if label == "LoRA off retry":
+            total += len(tasks)
         journal = runtime.journal
+        pool = scenes if pool is None else pool
         rows, pending = [], None
 
         def collect(item):
@@ -321,17 +346,18 @@ def _search(engine, job, stats, progress, live, scorer, judge, data, runtime):
                 originals[key] = thumb
             msg = "Resumed | " + label if hit else label
             if live:
-                live.pair(originals.get(key), thumb, scenes[key[0]]["prompt"], msg, row)
+                live.pair(originals.get(key), thumb, pool[key[0]]["prompt"], msg, row)
             data["renders"] += 1
             progress(data["renders"], total, msg)
             rows.append(row)
 
         weights = {b: v.primary_strength for b, v in s.blocks.items() if v.primary_strength != 1.}
         for i, seed, plain in tasks:
-            scene = scenes[i]
+            scene = pool[i]
             text = scene["prompt"] if plain else f"{trigger}, {scene['prompt']}"
             key = i, seed, plain
-            cache_key = journal.key(*key, label, s.primary_scale, weights, baked) if journal else None
+            cache_label = f"E{data['studio_epoch']} | {label}" if "studio_epoch" in data else label
+            cache_key = journal.key(*key, cache_label, s.primary_scale, weights, baked) if journal else None
             cached = journal.read(cache_key) if journal else None
             if cached is None:
                 image = runtime.generate(s, seed, text, size)
@@ -344,6 +370,27 @@ def _search(engine, job, stats, progress, live, scorer, judge, data, runtime):
         if pending:
             collect(pending)
         return rows
+
+    incumbent = None
+    if copies:
+        pick = studio_check.check_epochs(engine, job, data, render_group, state, live)
+        originals.clear()
+        chosen_run = next(r for r in data["studio"] if r["epoch"] == pick["epoch"])
+        if chosen_run["reasons"]:
+            data["reason"] = "Cannot verify the Studio comparison. " + " / ".join(chosen_run["reasons"]) + ". No export."
+            return data
+        if pick["path"] != job["lora"]:
+            from fizgig.families.block_profile import weight_stats
+            incumbent = job["checkpoints"][0]
+            selected = weight_stats(engine.desc, pick["path"])
+            stats.clear()
+            stats.update(selected)
+            norms = {b: stats["blocks"][b]["norm"] for b in ids}
+            job["lora"] = pick["path"]
+            scale = pick["strength"]
+            grid = strength_grid(scale)
+            data.update(epoch=pick["epoch"], strength=scale, use_at=scale, source=f"Studio screen E{pick['epoch']}")
+        progress(data["renders"], total, f"Studio screen complete | Testing E{pick['epoch']}")
 
     def screen(use, weights, label, baseline=False, pictures=None, observations=None):
         s = state(use, weights)
@@ -377,7 +424,7 @@ def _search(engine, job, stats, progress, live, scorer, judge, data, runtime):
         audit = dict(runs=runs, pictures=pictures)
         seeds = (33563, 62171) if spec["depth"] == "ultimate" else (33563,)
         checks = [(i, seed) for i in range(stop, len(scenes), 2) for seed in seeds]
-        total = data["renders"] + len(checks) * 4 * (1 + len(ordered))
+        total = data["renders"] + len(checks) * 4 * (1 + len(ordered) + int(bool(incumbent)))
         original_rows, images = [], []
         for i, seed in checks:
             for attempt in range(2):
@@ -398,6 +445,16 @@ def _search(engine, job, stats, progress, live, scorer, judge, data, runtime):
             data["reason"] = "Unscorable independent test after retry. Keep the original."
             return
         tasks = [(r["scene"], r["seed"], r["plain"]) for r in original_rows]
+        if incumbent:
+            label = f"Lab E{incumbent['epoch']}"
+            pictures[label] = thumbs["Audit " + label] = []
+            swap(dict(id=-1), {-1: incumbent["path"]})
+            try:
+                rows = render_group(state(incumbent["strength"], {}), tasks, "Independent check | " + label,
+                                    pictures[label])
+                runs.append(dict(id=-1, label=label, rows=rows, scale=incumbent["strength"], metrics=summary(rows)))
+            finally:
+                swap(dict(id=-1), {-1: source})
         try:
             for t in ordered:
                 label = f"Trial {t['id']}"
@@ -610,7 +667,10 @@ def report_html(data):
              f'<p>References &middot; {escape(views)}. Trigger &middot; {escape(data["trigger"])}</p>']
     if data.get("reason"):
         parts.append(f'<p>{escape(data["reason"])}</p>')
-    if data["version"] == 3:
+    if data["version"] == 4:
+        from .studio_check import report
+        parts.append(report(data))
+    if data["version"] in (3, 4):
         from fizgig.krea2 import profile_final
         parts.append(profile_final.report_html(data))
     for item in data["exports"] if data["version"] == 2 else []:

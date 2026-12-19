@@ -25,7 +25,7 @@ def _preset(rank, lr=1e-4, adaptive=None, epochs=30, slider=False, mp="0.25"):
         "FAMILY_PRECISION": "Auto (fits your free VRAM)", "FAMILY_EMA": "0.98 (recommended)",
         "KREA2_LOSS_WATCH": True, "KREA2_PER_IMAGE_LR": True, "KREA2_AUTO_RECAPTION": False,
         "KREA2_WARMUP_LOOK": False, "TARGET_LAYERS": "Full Model", "MIN_TIMESTEP": "", "MAX_TIMESTEP": "",
-        "KREA2_PROFILE": False, "KREA2_SCORE": False, "KREA2_STOP": False, "KREA2_PAIR": False,
+        "KREA2_ATTENTION_ONLY": False, "KREA2_PROFILE": False, "KREA2_SCORE": False, "KREA2_STOP": False, "KREA2_PAIR": False,
         "KREA2_CALIBRATE": False, "KREA2_SMART": False, "KREA2_OVERNIGHT": False, "FACE_BOOST": False,
         # a prompt slider's push strength: 3 on Krea 2 (Peter's slider tests, 1 Oct 2026; Qwen's is 2)
         "FAMILY_SLIDER_GUIDANCE": "3",
@@ -239,6 +239,12 @@ KREA2 = FamilyDescription(
         ("✨ Krea 2 Identity 5090 (rank 32, 1 MP)", {
             **_preset(32, lr=5e-5, epochs=30, mp="1.0"), "KREA2_PROFILE": True, "NATIVE_GQA": True,
             "ADAPTIVE_LR_MIN": "5e-5", "ADAPTIVE_LR_MAX": "1e-4", "BATCH_SIZE": "1",
+        }),
+        ("✨ Krea 2 Attention Identity (rank 32, 1 MP)", {
+            **_photo(32, 5e-5, 30), "KREA2_ATTENTION_ONLY": True,
+        }),
+        ("✨ Krea 2 Attention Capacity (rank 64, 1 MP)", {
+            **_photo(64, 5e-5, 30), "KREA2_ATTENTION_ONLY": True,
         }),
         ("✨ Krea 2 Identity Ultra (rank 64, 1 MP)", _photo(64, 4e-5, 28, boost="Face only")),
         ("✨ Krea 2 Natural Skin (rank 16, 1.5 MP)", _photo(16, 3e-5, 20, "1.5")),

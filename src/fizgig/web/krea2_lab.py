@@ -1,5 +1,6 @@
 """Web-facing Krea 2 dataset review, experiment plans and history. No GPU work in the web server."""
 import itertools
+import re
 import json
 import shutil
 import tempfile
@@ -11,6 +12,7 @@ from PIL import Image, ImageOps
 from fizgig.dataset.masks import folder_names, mask_for
 from fizgig.families import form, launch
 from fizgig.krea2.lab import pictures
+from fizgig.krea2.checkpoints import diagnostics, performance
 
 
 def inspect_dataset(folder, values, trigger):
@@ -26,7 +28,10 @@ def inspect_dataset(folder, values, trigger):
     if not 0 < target <= 64:
         raise ValueError("Check the target megapixels.")
     trigger = (trigger or str(values.get("CAPTION_TRIGGER_WORD") or "")).strip(" ,").casefold()
-    issues = {k: [] for k in ("unreadable", "small", "similar", "missing", "trigger", "long")}
+    issues = {k: [] for k in ("unreadable", "small", "similar", "missing", "trigger", "long", "mask")}
+    from fizgig.krea2.dataset_review import mask_warning
+    names = folder_names(folder)
+    masked = 0
     hashes, captions, ratios = {}, Counter(), Counter()
     for path in files:
         try:
@@ -41,6 +46,12 @@ def inspect_dataset(folder, values, trigger):
             issues["unreadable"].append(path.name)
             continue
         ratios["portrait" if h > w else "landscape" if w > h else "square"] += 1
+        sidecar = mask_for(path, names)
+        if sidecar:
+            masked += 1
+            warning = mask_warning(sidecar, (w, h))
+            if warning:
+                issues["mask"].append(f"{path.name} ({warning})")
         if w * h < target * 1e6:
             issues["small"].append(path.name)
         key = sum((pixels[i] > pixels[i + 1]) << i for i in range(72) if i % 9 != 8)
@@ -57,11 +68,12 @@ def inspect_dataset(folder, values, trigger):
             continue
         caption = " ".join(caption.casefold().split())
         captions[caption] += 1
-        if trigger and trigger not in caption:
+        if trigger and not re.search(r"(?<!\w)" + re.escape(trigger) + r"(?!\w)", caption):
             issues["trigger"].append(path.name)
         if len(caption.split()) > 150:
             issues["long"].append(path.name)
     advice = {
+        "mask": "Review masks for coverage, disconnected regions and image size. Separate areas can be intentional.",
         "unreadable": "Repair or remove unreadable images before caching.",
         "small": f"Below {target:g} MP. Check detail at native size before increasing resolution.",
         "similar": "Possible repeats by visual hash. Compare these pairs before removing anything.",
@@ -75,7 +87,7 @@ def inspect_dataset(folder, values, trigger):
     repeated = sum(n - 1 for n in captions.values())
     if repeated:
         rows.append(dict(count=repeated, note="Repeated caption text. Describe what varies between images.", examples=[]))
-    return {"total": len(files), "ratios": ratios, "issues": rows}
+    return {"total": len(files), "masked": masked, "ratios": ratios, "issues": rows}
 
 
 def export_subset(folder, names, ext, root):
@@ -138,13 +150,27 @@ def trials(desc, values, grid):
     epochs = int(grid.get("epochs") or 0)
     if any(not 1 <= n <= 256 for n in ranks) or any(not 0 < n <= 0.01 for n in rates) or not 1 <= epochs <= 500:
         raise ValueError("Use ranks 1–256, rates above 0 through 0.01 and 1–500 epochs.")
-    if len(ranks) * len(rates) * len(areas) > 12:
+    layouts = [False, True] if grid.get("compare_attention") is True else [bool(values.get("KREA2_ATTENTION_ONLY"))]
+    protection = [False, True] if grid.get("compare_dop") is True else [None]
+    if len(protection) > 1 and (values.get("FAMILY_MULTI_PERSON") or values.get("FAMILY_MULTICONCEPT")
+                                or launch.lora_reg_on(desc, values)):
+        raise ValueError("Use one subject without regularization for the output preservation comparison.")
+    if len(ranks) * len(rates) * len(areas) * len(layouts) * len(protection) > 12:
         raise ValueError("Choose at most 12 runs per experiment.")
     out = []
-    for rank, lr, area in itertools.product(ranks, rates, dict.fromkeys(areas)):
+    for rank, lr, area, attn, dop in itertools.product(ranks, rates, dict.fromkeys(areas), layouts, protection):
         rate = format(lr, ".10g")
         label = f"{name}_r{rank}_lr{rate.replace('.', 'p')}_b{allowed[area]}"
-        out.append({**values, "LORA_NAME": label, "NETWORK_DIM": str(rank), "NETWORK_ALPHA": str(rank),
+        if attn:
+            label += "_attn"
+        controls = {}
+        if dop is not None:
+            label += "_dop" if dop else "_plain"
+            controls.update(FAMILY_DOP=dop, FAMILY_PEOPLE_MODE=form.PEOPLE_MODES[int(dop)])
+        if len(protection) > 1 or len(layouts) > 1:
+            controls.update(KREA2_STOP=False, KREA2_OVERNIGHT=False)
+        out.append({**values, **controls, "KREA2_ATTENTION_ONLY": attn, "LORA_NAME": label,
+                    "NETWORK_DIM": str(rank), "NETWORK_ALPHA": str(rank),
                     "MAX_TRAIN_EPOCHS": str(epochs), "LEARNING_RATE": rate, "ADAPTIVE_LR": False,
                     "TARGET_LAYERS": area, "TRAINING_BLOCKS": {}, "KREA2_PROFILE": True,
                     "LR_SCHEDULER": "constant", "LR_WARMUP_STEPS": "", "KREA2_PER_IMAGE_LR": False,
@@ -166,7 +192,10 @@ def plan_grid(body, desc, make_plan, taken):
         if problem:
             raise ValueError(f"{name} — {problem}")
         jobs.append((v, folder, name, inputs["LORA_OUTPUT_DIR"]))
-        summaries.append(dict(name=name, rank=v["NETWORK_DIM"], lr=v["LEARNING_RATE"], area=v["TARGET_LAYERS"],
+        area = v["TARGET_LAYERS"] + (" · Attention" if v["KREA2_ATTENTION_ONLY"] else " · All modules")
+        if v.get("FAMILY_DOP"):
+            area += " · DOP"
+        summaries.append(dict(name=name, rank=v["NETWORK_DIM"], lr=v["LEARNING_RATE"], area=area,
                               epochs=v["MAX_TRAIN_EPOCHS"]))
     return jobs, summaries
 
@@ -193,6 +222,8 @@ def reports(records):
             if "health" not in data:
                 from fizgig.krea2.intelligence import health
                 data["health"] = {mode: health(data["checks"], mode) for mode in ("turbo", "raw")}
+            data["diagnostics"] = diagnostics(data["checks"]) or diagnostics(data["checks"], "raw")
+            data["timing"] = performance(data)
             data["result"] = rec.get("result")
             result.append(data)
         except (OSError, ValueError, KeyError, TypeError):

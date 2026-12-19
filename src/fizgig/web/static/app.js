@@ -5070,11 +5070,15 @@ function pfV2Estimate() {
   const scenes = n - 2 + extra;
   const [screen, seeds, variants, audit] = {quick: [44, 1, 7, 8], deep: [148, 2, 7, 12],
     ultimate: [768, 3, 10, 32]}[$("pfV2Depth").value];
+  const v4 = !pfDirect() && $("pfV4Compare").checked;
+  $("pfVersion").textContent = v4 ? "V4" : "V3";
+  $("pfV4Row").hidden = pfDirect() || !S.pf.compareEpochs;
+  $("pfV4Hint").hidden = !v4;
   $("pfV2Estimate").textContent = n < 4 || n > 10 ? "Enter 4 to 10 scenes." :
     twoWay && !extra ? "Add an alternative after | on line 3 or later, or turn off two-way tests." :
     (screen === 44 ? "Block groups" : "Individual blocks") + " · " + scenes + " validation prompts × " + seeds +
     (seeds === 1 ? " seed" : " seeds") + " + independent checks · Up to " +
-    (screen + (2 * scenes * seeds + audit) * variants) + " renders for 33 blocks";
+    (screen + (2 * scenes * seeds + audit) * variants + (v4 ? 120 + audit : 0)) + " renders for 33 blocks before retries";
 }
 
 function pfV2Prompts(reset = false) {
@@ -5103,7 +5107,7 @@ function pfV2Photos() {
 }
 
 function pfV2Options() {
-  const result = {input: $("pfV2Input").value, version: 3, resume: $("pfV3Resume").checked,
+  const result = {input: $("pfV2Input").value, version: S.pf.compareEpochs && !pfDirect() && $("pfV4Compare").checked ? 4 : 3, resume: $("pfV3Resume").checked,
     vision: $("pfV3Vision").checked, depth: $("pfV2Depth").value, kind: pfV2Kind(),
     two_way: $("pfV2TwoWay").checked, subject: $("pfV2Subject").value.trim(), prompts: $("pfV2Prompts").value.trim()};
   if (!result.prompts) throw new Error("Enter your test scenes or choose Use defaults.");
@@ -5138,6 +5142,7 @@ function wirePromptProfile() {
     $("pfV2Subject").value = "";
     pfAutoPick();
   };
+  $("pfV4Compare").onchange = pfV2Estimate;
   $("pfV2TwoWay").onchange = $("pfV2Depth").onchange = $("pfV2Prompts").oninput = pfV2Estimate;
   $("pfV2Default").onclick = () => pfV2Prompts(true);
   $("pfV3Restore").onclick = () => {
@@ -5161,6 +5166,7 @@ function wirePromptProfile() {
     $("pfV2Depth").value = item.depth;
     $("pfV2TwoWay").checked = item.two_way;
     $("pfV3Resume").checked = true;
+    $("pfV4Compare").checked = item.version === 4;
     $("pfV3Vision").checked = item.vision;
     $("pfV2Subject").value = item.subject;
     pfAutoPick();
@@ -5237,6 +5243,8 @@ async function pfAutoSources() {
         " · " + item.renders + " images · " + (item.changed ? "Exported" : "Original") +
         " at " + Number(item.use_at).toFixed(3)})));
     if (!S.pf.suites && !response.runs.length) $("pfV2Input").value = "file";
+    S.pf.compareEpochs = response.compare_epochs === true;
+    if (!S.pf.compareEpochs) $("pfV4Compare").checked = false;
     S.pf.suites = response.suites;
     S.pf.challenges = response.challenges;
     S.pf.runs = response.runs;
@@ -5267,7 +5275,7 @@ function pfAutoStatus(st, busy) {
   $("pfAutoStop").textContent = st.queued?.length ? "Stop all profiles" :
     st.state === "waiting" ? "Cancel queue" : "Stop profile";
   status.textContent = busy ? st.text + (st.queued?.length ? " · " + st.queued.length + " queued" : "") :
-    st.state === "stopped" ? "Stopped. Start with matching inputs to resume V3 frames." :
+    st.state === "stopped" ? "Stopped. Start with matching inputs to resume saved frames." :
     st.state === "failed" ? st.error || "Profile failed. See the log below." :
     auto ? "Finished · " + auto.renders + " images" : "";
   const link = $("pfAutoReport");

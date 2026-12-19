@@ -1314,7 +1314,7 @@
               LoRA) and which cause bleed, and how much rank it really uses. Studio shows every report inline when it loads the same LoRA.</p>
           </div>
           <div id="pfAuto" class="section-card accent-card">
-            <div class="card-title">Krea 2 Auto Profiler V3 <span class="run-badge" id="pfAutoBadge"></span></div>
+            <div class="card-title">Krea 2 Auto Profiler <span id="pfVersion">V3</span> <span class="run-badge" id="pfAutoBadge"></span></div>
             <div class="card-content">
               <div class="field-hint">Find the strongest prompt match that keeps the subject recognizable. Compare the original against new strengths and block settings on fresh scenes.</div>
               <fieldset id="pfV2Settings">
@@ -1359,9 +1359,11 @@
                   <span class="field-hint">Render both versions of each validation pair with the same seed to check that the image changes as requested.</span>
                 </div>
                 <div class="pf-auto-line">
+                  <label id="pfV4Row"><input type="checkbox" id="pfV4Compare"> V4 · Compare saved epochs</label>
                   <label><input type="checkbox" id="pfV3Vision" checked> Vision double-check</label>
                   <label><input type="checkbox" id="pfV3Resume" checked> Resume matching work</label>
                 </div>
+                <span class="field-hint" id="pfV4Hint" hidden>Checks up to four saved epochs against LoRA off using Studio settings. Includes no-trigger tests and local near-copy checks. Vision also checks individual scene details. Allow up to 120 extra screen renders and an extra audit control if the source changes.</span>
                 <span class="field-hint">Final picks face new scenes and seeds. The local vision model checks each detail twice with the choices reversed. Resume reuses completed frames from an interrupted run with matching settings and files.</span>
                 <details id="pfV2Tests">
                   <summary>Review and edit test prompts</summary>

@@ -51,7 +51,18 @@ def audit_vision(engine, job, audit, progress, judge=None):
         for i, r in enumerate(run["rows"]):
             if r["plain"]:
                 continue
-            votes.append(judge.check(_picture(audit["pictures"][run["label"]][i]), job["auto"]["scenes"][r["scene"]]))
+            image = _picture(audit["pictures"][run["label"]][i])
+            scene = job["auto"]["scenes"][r["scene"]]
+            votes.append(judge.check(image, scene))
+            if scene.get("details"):
+                details = r["details"] = {}
+                for question in scene["details"]:
+                    label = question["category"]
+                    if label == "Color" and details.get("Object") != "match":
+                        details[label] = "uncertain"
+                    else:
+                        details[label] = judge.check(image, question)
+                run.setdefault("detail_votes", []).extend(details.values())
             done += 1
             progress(f"Vision check {done}/{total} | {run['label']}")
 
@@ -65,12 +76,20 @@ def decide(audit, roles, scenes, start):
     for number, names in roles.items():
         trial = by_id[number]
         reasons = trial["reasons"] = []
-        for base in [original] + ([by_id[trial["control"]]] if trial.get("control") else []):
+        controls = [original]
+        if -1 in by_id:
+            controls.append(by_id[-1])
+        if trial.get("control"):
+            controls.append(by_id[trial["control"]])
+        for base in controls:
             result = compare(base["rows"], trial["rows"], scenes, start=start, require_gain=False)
-            prefix = "Same-strength control: " if base is not original else ""
+            prefix = "Lab control: " if base.get("id") == -1 else "Same-strength control: " if base is not original else ""
             reasons.extend(prefix + r for r in result["reasons"])
             if "vision" in base:
                 reasons.extend(prefix + msg for msg in review(base["vision"], trial.get("vision", [])))
+            if "detail_votes" in base:
+                reasons.extend(prefix + "Scene details · " + msg for msg in
+                               review(base["detail_votes"], trial.get("detail_votes", [])))
         if not reasons:
             approved[number] = names
     return approved
@@ -111,7 +130,8 @@ def report_html(data):
     parts = []
     perf = data["telemetry"]
     parts.append(f'<p>{perf["generated"]} new images &middot; {perf["cache_hits"]} resumed &middot; '
-                 f'{perf["resident_prompts"]} text encodings resident on GPU &middot; '
+                 f'{perf["resident_prompts"]} / {perf.get("prompts", "—")} prompts cached on GPU '
+                 f'({perf.get("cache_mib", 0)} MiB) &middot; '
                  f'{perf.get("seconds", 0):.1f} s elapsed</p>')
     if perf.get("median_render_ms"):
         parts.append(f'<p>Median render {perf["median_render_ms"]:.0f} ms &middot; '
@@ -157,6 +177,10 @@ def report_html(data):
             scores = t["rows"][j]
             votes = t.get("vision") or []
             result = votes[j // 2] if not row["plain"] and j // 2 < len(votes) else ""
+            if scores.get("details"):
+                result += " · " + " · ".join(f"{k} {v}" for k, v in scores["details"].items())
+            if scores.get("copy"):
+                result += " · Possible copy of " + scores["copy"]
             parts.append(f'<div><b>{t["label"]}</b><br><img loading="lazy" width="224" alt="Independent test" '
                          f'src="data:image/jpeg;base64,{photo}"><br>Prompt {number(scores["prompt"])}'
                          f'<br>Reference {number(scores["similarity"])}<br>{escape(result)}</div>')

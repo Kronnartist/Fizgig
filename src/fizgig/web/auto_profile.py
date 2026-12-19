@@ -5,6 +5,21 @@ from pathlib import Path
 import re
 
 
+def memory_wait(plan, stats):
+    """Use Fizgig's existing device monitor. No CUDA context in the web server."""
+    if (plan.get("device") != "cuda" or "5090" not in str(stats.get("device_name", ""))
+            or plan.get("lowmem") or plan.get("blocks_to_swap") not in ("auto", 0)):
+        return ""
+    used, total = stats.get("vram") or [0, 0]
+    if total < 30 * 2**30:
+        return ""
+    free = max(0., (total - used) / 2**30)
+    if free < 20:
+        return (f"Waiting for 20 GiB free on the 5090 ({free:.1f} GiB free). "
+                "Close other GPU workloads when ready, or cancel this profile.")
+    return ""
+
+
 def _paths(record):
     name = record.get("lora") or ""
     if (record.get("family") != "krea2" or not record.get("output_dir") or not name
@@ -48,7 +63,7 @@ def _selection(data, root, name):
     return row, path, 1., "Best Turbo likeness at 1.00"
 
 
-def prepare(record, size=768):
+def prepare(record, size=768, *, compare=False):
     """Re-read the finished report at dispatch. Never accept output paths from the browser."""
     from fizgig.utils.st_meta import read_metadata
 
@@ -83,7 +98,25 @@ def prepare(record, size=768):
                 f"a candid photograph of a {subject} sitting in a cafe, looking to the side, warm window light"]
     if any(re.search(r"(?<!\w)" + re.escape(trigger) + r"(?!\w)", p, re.I) for p in controls):
         raise ValueError("The trigger also occurs in a control prompt. Choose a distinct trigger.")
-    return dict(family="krea2", mode="auto", lora=str(path), baselines=list(map(str, photos)),
+    extra = {}
+    if compare:
+        from fizgig.krea2.checkpoints import candidates
+        latest = data["checks"][-1].get("signature")
+        available = []
+        for item in data["checks"]:
+            e = item.get("epoch")
+            if item.get("signature") == latest and isinstance(e, int) and e > 0:
+                file = root / f"{name}-{e:06d}.safetensors"
+                if file.is_file() and not file.is_symlink() and file.resolve().parent == root.resolve():
+                    available.append(item)
+        picks = candidates(available, primary=row["epoch"])
+        if len(picks) < 2 or picks[0]["epoch"] != row["epoch"]:
+            raise ValueError("V4 needs two or more matching saved Turbo epochs including the current pick.")
+        extra["checkpoints"] = [dict(epoch=p["epoch"], role=p["role"],
+                                     strength=scale if p["epoch"] == row["epoch"] else 1.,
+                                     path=str(root / f"{name}-{p['epoch']:06d}.safetensors")) for p in picks]
+        extra["training_folder"] = str(folder)
+    return dict(family="krea2", mode="auto", lora=str(path), baselines=list(map(str, photos)), **extra,
                 prompt=f"{trigger}, {controls[0]}", class_prompt=controls[0], size=size,
                 auto=dict(source=source, epoch=row["epoch"], strength=scale, trigger=trigger,
                           subject=subject, controls=controls))
@@ -275,7 +308,13 @@ def configure(job, options):
             raise ValueError("Add an alternative after | on a validation line (3 or later), or turn off two-way tests.")
         scenes.extend(reverse)
     spec.update(version=2, kind=kind, depth=depth, scenes=scenes, two_way=two_way, subject=subject)
-    if options.get("version") == 3:
+    if options.get("version") == 4:
+        from fizgig.krea2.studio_check import setup
+        if kind != "person" or not job.get("checkpoints"):
+            raise ValueError("V4 requires a single-person Krea 2 Lab run with multiple saved epochs.")
+        spec.update(version=4, resume=options.get("resume", True) is True, vision=options.get("vision", True) is True)
+        setup(spec)
+    elif options.get("version") == 3:
         spec.update(version=3, resume=options.get("resume", True) is True, vision=options.get("vision", True) is True)
         add_audit(spec, seen)
     return job
@@ -357,6 +396,8 @@ def interrupted(folder):
                 continue
             setup = record["setup"]
             item = {k: setup[k] for k in keys}
+            if setup.get("version") == 4:
+                item["version"] = 4
             if item["size"] not in (768, 1024) or item["kind"] not in SUITES or item["depth"] not in (
                     "quick", "deep", "ultimate"):
                 continue

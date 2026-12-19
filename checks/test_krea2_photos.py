@@ -286,7 +286,7 @@ def test_subset_is_independent_and_includes_only_its_own_sidecars(tmp_path):
     assert len(list(dest.iterdir())) == 1
 
 
-@pytest.mark.parametrize("label", ["Identity Ultra", "Natural Skin", "Identity Flexible", "Small Dataset",
+@pytest.mark.parametrize("label", ["Attention Identity", "Attention Capacity", "Identity Ultra", "Natural Skin", "Identity Flexible", "Small Dataset",
                                    "Large Dataset", "Full Body", "Multi-Identity", "5090 Maximum Speed"])
 def test_photo_preset_through_training_plan(tmp_path, label):
     desc = get("krea2")
@@ -316,6 +316,7 @@ def test_photo_preset_through_training_plan(tmp_path, label):
     assert not plan.problems
     cmd = plan.stages[-1].cmd
     assert "--native_gqa" in cmd
+    assert ("--krea2_attention_only" in cmd) == label.startswith("Attention ")
     assert int(cmd[cmd.index("--network_dim") + 1]) == preset["NETWORK_DIM"]
     assert ("--face_weight" in cmd) == (label in ("Identity Ultra", "Full Body"))
     assert ("--dop" in cmd) == (label == "Multi-Identity")

@@ -1369,6 +1369,10 @@ def train_command(desc, inputs, plan):
     if trig and trig.lower() != "trigger_word":
         cmd += ["--metadata_trigger_phrase", trig]
     cmd += _preview_flags(desc, st, plan, cmd)
+    if desc.key == "krea2" and st.get("krea2_attention_only"):
+        if "--network_type" in cmd or area_blocks(desc, st) == ["io"]:
+            plan.problems.append("Attention only requires a standard LoRA with at least one attention block.")
+        cmd.append("--krea2_attention_only")
     if desc.key == "krea2" and st.get("krea2_lab"):
         lab = st["krea2_lab"]
         if st.get("KREA2_OVERNIGHT"):

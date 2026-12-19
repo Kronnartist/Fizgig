@@ -800,7 +800,8 @@ def _auto_profile(run_id, size, options=None, *, overnight=False):
     def prepare(rec):
         if direct:
             return auto_profile.standalone(options, size)
-        job = auto_profile.prepare(rec, size)
+        job = (auto_profile.prepare(rec, size, compare=True) if options and options.get("version") == 4
+               else auto_profile.prepare(rec, size))
         if options is not None:
             if options.get("kind", "person") != "person":
                 raise ValueError("Use a standalone file to test object and style LoRAs.")
@@ -844,7 +845,7 @@ def _auto_profile(run_id, size, options=None, *, overnight=False):
             job = prepare(rec)
             if direct:
                 job["export_root"] = default_output_dir()
-            elif job["auto"].get("version") == 3:
+            elif job["auto"].get("version") in (3, 4):
                 job["auto_run_id"] = run_id
             desc = get_family("krea2")
             prefs = load_prefs()
@@ -861,7 +862,12 @@ def _auto_profile(run_id, size, options=None, *, overnight=False):
                 return "Waiting for Studio to finish."
             studio.stop_worker()
             captions.unload()
-            tools.run_profile(job, ticket=ticket)
+            with _lock:
+                reason = auto_profile.memory_wait(plan, _stats)
+            if reason:
+                return reason
+            if not ticket.is_set():
+                tools.run_profile(job, ticket=ticket)
 
     if overnight:
         tools.queue_profile(initial["lora"], dispatch, enqueue=True)
@@ -4120,7 +4126,7 @@ class Handler(BaseHTTPRequestHandler):
             folder = pref_path(load_prefs(), "profiles_dir") or user_file("profiles")
             return self.json({"runs": auto_profile.sources(history.runs()), "suites": auto_profile.SUITES,
                               "challenges": auto_profile.CHALLENGES,
-                              "recent": auto_profile.recent(folder), "version": 3,
+                              "recent": auto_profile.recent(folder), "version": 3, "compare_epochs": True,
                               "interrupted": auto_profile.interrupted(folder)})
         if path == "/api/profile/info":             # Profiler: the models that offer it
             from fizgig.web import tools

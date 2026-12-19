@@ -98,7 +98,8 @@ class Worker:
         self.net = FamilyLoRA(self.dit, self.driver, device=self.device)
         n = setup["network"]
         self.net.add_trainable(n["dim"], n["alpha"], blocks=set(n["blocks"]) if n.get("blocks") else None,
-                               kind=n.get("type") or "lora", factor=n.get("factor") or 8)
+                               kind=n.get("type") or "lora", factor=n.get("factor") or 8,
+                               krea2_attention_only=n.get("attention_only", False))
         if paths.get("context"):
             self.net.add_file(paths["context"], CONTEXT, float(setup.get("context_strength") or 1.0))
             self.driver.frozen_file_added(self.dit, paths["context"], float(setup.get("context_strength") or 1.0),

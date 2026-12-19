@@ -345,6 +345,7 @@ class LiveReport:
         self.title = html.escape(Path(job["lora"]).stem)
         self.detail = f'{job["size"]} px &middot; Load at {job["auto"]["strength"]:.2f}'
         self.previews = []
+        self.stage = ""
 
     def preview(self, kind, label, jpeg):
         self.previews = self.previews[-5:] + [("Trigger" if kind == "trigger" else "No trigger", label, jpeg)]
@@ -362,6 +363,9 @@ class LiveReport:
         self.previews.append(("Current", label, current))
 
     def update(self, text, done=0, total=0, *, stopped=False):
+        if stopped and self.stage:
+            text = self.stage + " · " + text
+        self.stage = text
         refresh = '' if stopped else '<meta http-equiv="refresh" content="4">'
         value = f'value="{done}" max="{total}"' if total else ''
         cards = ''.join(f'<figure><img alt="Preview" src="data:image/jpeg;base64,{jpeg}">'

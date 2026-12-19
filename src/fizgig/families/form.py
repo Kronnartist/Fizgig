@@ -469,6 +469,10 @@ def form(desc):
         ]
     if desc.key == "krea2":
         params += [
+            _row("KREA2_ATTENTION_ONLY", "Krea 2 • Attention only (experimental)", "check",
+                 "Train Q, K, V, output and attention gates within the selected blocks. Skips MLP and input/output "
+                 "layers. Start a fresh standard LoRA to compare flexibility. Keep this unchanged on resume.",
+                 default=False),
             _row("KREA2_PROFILE", "Krea 2 • Performance profile", "check",
                  "Record training speed and VRAM each epoch. On RTX 5090, skip caption padding transfers and "
                  "reuse text and position calculations between preview steps when memory permits.", default=False),
@@ -1380,7 +1384,7 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
     checkpoint (Klein's Distilled) is."""
     hidden, disabled, notes, force, actions = set(), set(), {}, {}, {}
     if desc.key == "krea2" and _kind(desc, values) != "standard":
-        hidden.update(("KREA2_PROFILE", "KREA2_SCORE", "KREA2_STOP", "KREA2_PAIR", "KREA2_CALIBRATE",
+        hidden.update(("KREA2_ATTENTION_ONLY", "KREA2_PROFILE", "KREA2_SCORE", "KREA2_STOP", "KREA2_PAIR", "KREA2_CALIBRATE",
                        "KREA2_VALIDATION", "KREA2_IDENTITY_FIRST", "KREA2_IDENTITY_PROMPTS",
                        "KREA2_SMART", "KREA2_OVERNIGHT"))
     disabled_choices = {}                         # {key: {choice: why}}: single choices greyed in a row of pills
@@ -1986,6 +1990,7 @@ def inputs(desc, values, *, models, python, repo_dir, image_folder, cache_root, 
         blocks_swap=s("BLOCKS_SWAP"), enable_cache=b("ENABLE_CACHE"), resuming=bool(s("RESUME_TRAINING")),
         block_swap_ring_size=s("SWAP_RING_SIZE") if desc.swap_ring_size else "2 (default)",
         native_gqa=b("NATIVE_GQA"),
+        krea2_attention_only=desc.key == "krea2" and kind == "standard" and b("KREA2_ATTENTION_ONLY"),
         krea2_identity_first=bool(v.get("KREA2_IDENTITY_FIRST", True)),
         krea2_identity_prompts=s("KREA2_IDENTITY_PROMPTS").splitlines(),
         krea2_raw_every=KREA2_VALIDATION.get(s("KREA2_VALIDATION"), KREA2_VALIDATION[KREA2_DEFAULT_VALIDATION]),

@@ -42,6 +42,9 @@ class Journal:
                         references=[_file(p, True) for p in job["baselines"]],
                         runtime=[str(torch.__version__), torch.cuda.get_device_name(0) if torch.cuda.is_available()
                                  else "cpu"])
+        if job.get("checkpoints"):
+            material.update(checkpoints=[(c, _file(c["path"], True)) for c in job["checkpoints"]],
+                            photos=job["photo_signature"])
         self.fingerprint = _digest(material)
         self.directory = Path(job["profiles_dir"]) / "Krea2-Resume" / self.fingerprint[:16]
         self.directory.mkdir(parents=True, exist_ok=True)
@@ -64,6 +67,8 @@ class Journal:
         self.setup = dict(size=job["size"], name=Path(job["lora"]).name, run=job.get("auto_run_id", ""),
                           prompts="\n".join(prompts), depth=spec["depth"], kind=spec["kind"],
                           subject=spec["subject"], vision=spec["vision"], two_way=spec["two_way"])
+        if spec["version"] == 4:
+            self.setup["version"] = 4
         if not self.setup["run"]:
             self.setup.update(lora=job["lora"], photos=job["baselines"], trigger=spec["trigger"],
                               strength=spec["strength"])

@@ -143,6 +143,7 @@ def rank(items, picks):
         for other in unique:
             similarity = r["image"] @ other["image"]
             if similarity >= .997 or (similarity > .95 and np.abs(r["tiny"] - other["tiny"]).mean() < 14):
+                r["source"] = other["name"]
                 r["flags"].append("Similar to " + other["name"])
                 r["eligible"] = False
                 break
@@ -195,8 +196,10 @@ def review(folder):
             except (OSError, ValueError, Image.DecompressionBombError) as e:
                 errors.append({"name": p.name, "error": str(e)[:150]})
         refs = rank(rows, dataset_pick(folder))
-        keys = ("name", "path", "flags", "tags", "identity", "rank")
-        return {"rows": [{k: r[k] for k in keys if k in r} for r in rows], "errors": errors, "references": refs}
+        from .dataset_review import balance
+        advice = balance(rows)
+        keys = ("name", "path", "flags", "tags", "identity", "rank", "group_size", "weight_hint", "source")
+        return {"rows": [{k: r[k] for k in keys if k in r} for r in rows], "errors": errors, "references": refs, "advice": advice}
     except (ImportError, RuntimeError, OSError) as exc:
         raise ValueError(f"Could not run local photo review. Check the face and OpenCLIP models. {exc}") from exc
     finally:

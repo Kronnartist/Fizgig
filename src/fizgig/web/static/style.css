@@ -3406,6 +3406,10 @@ label[title]:has(.tip-mark) { cursor: help; }
 .k2-signal strong {font-size:20px; font-variant-numeric:tabular-nums}
 .k2-health small,.k2-health p {color:var(--text-secondary); line-height:1.5}
 .k2-health p {margin:8px 0 0}
+.k2-checkpoints {display:grid; gap:6px; line-height:1.5; overflow-wrap:anywhere; font-variant-numeric:tabular-nums}
+.k2-checkpoints > details {font-size:13px}
+.k2-checkpoints > details > summary {cursor:pointer; line-height:1.55}
+.k2-checkpoints .k2-health-state {border-radius:6px; margin:0}
 #pfV3History {max-height:200px; overflow:auto}
 #pfV3History a {display:block; color:var(--accent); margin:8px 0; overflow-wrap:anywhere}
 #pfV3Meter {width:100%; height:9px; accent-color:#54cdb5}

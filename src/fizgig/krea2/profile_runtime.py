@@ -4,6 +4,17 @@ from concurrent.futures import ThreadPoolExecutor
 from statistics import median
 
 
+def cache_plan(sizes, free):
+    """Protect 7 GiB of render headroom. Keep early search prompts first when only a subset fits."""
+    budget = min(2 * 2**30, max(0, free - 7 * 2**30))
+    selected = []
+    for i, size in enumerate(sizes):
+        if 0 < size <= budget:
+            selected.append(i)
+            budget -= size
+    return selected
+
+
 def reserve(engine, texts, conditions):
     """Never pin activations across adapters. Only the raw text encoder output is shared across trials."""
     import torch
@@ -19,12 +30,13 @@ def reserve(engine, texts, conditions):
     tensors = [v for c in conditions for v in c.values()]
     if not all(torch.is_tensor(v) for v in tensors):
         return {}
-    required = sum(t.numel() * t.element_size() for t in tensors)
-    if required > 2 * 2**30 or torch.cuda.mem_get_info(device)[0] < required + 7 * 2**30:
+    sizes = [sum(t.numel() * t.element_size() for t in c.values()) for c in conditions]
+    selected = cache_plan(sizes, torch.cuda.mem_get_info(device)[0])
+    if not selected:
         return {}
     # Krea 2's existing per-render fusion and RoPE cache is reset on each new image.
     try:
-        ready = {p: {k: v.to(device) for k, v in c.items()} for p, c in zip(texts, conditions)}
+        ready = {texts[i]: {k: v.to(device) for k, v in conditions[i].items()} for i in selected}
     except torch.cuda.OutOfMemoryError:
         return {}
     engine.driver.compact_transfer = True
@@ -36,7 +48,7 @@ class Runtime:
         self.engine = engine
         self.job = job
         self.data = data
-        self.active = job["auto"]["version"] == 3
+        self.active = job["auto"]["version"] in (3, 4)
         self.journal = None
         self.worker = None
         self.contexts = {}
@@ -50,11 +62,14 @@ class Runtime:
 
     def prepare(self, texts, size):
         start = time.perf_counter()
+        texts = list(dict.fromkeys(texts))
         conditions = self.engine.encode(texts, size=(size, size))
         if self.active:
             self.contexts = reserve(self.engine, texts, conditions)
             self.worker = ThreadPoolExecutor(1, thread_name_prefix="krea2-score")
-        self.telemetry.update(resident_prompts=len(self.contexts), encode_seconds=round(time.perf_counter()-start, 3))
+        cache_bytes = sum(t.numel() * t.element_size() for c in self.contexts.values() for t in c.values())
+        self.telemetry.update(resident_prompts=len(self.contexts), cache_mib=round(cache_bytes / 2**20, 1),
+                              prompts=len(texts), encode_seconds=round(time.perf_counter()-start, 3))
 
     def generate(self, state, seed, text, size):
         options = {"override_ctx": self.contexts[text]} if text in self.contexts else {}

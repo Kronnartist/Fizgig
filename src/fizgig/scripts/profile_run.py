@@ -99,7 +99,7 @@ def main(job_path):
         stats = weight_stats(desc, lora)
         labels = {b.id: b.label for g in desc.load_driver().block_map() for b in g.blocks}
         if mode != "weights":
-            v2 = mode == "auto" and job["auto"].get("version") in (2, 3)
+            v2 = mode == "auto" and job["auto"].get("version") in (2, 3, 4)
             if v2:
                 from fizgig.krea2 import prompt_profile
                 live.update("Checking references and preparing the local prompt scorer")
@@ -134,6 +134,9 @@ def main(job_path):
                 with torch.no_grad():
                     if v2:
                         auto = prompt_profile.optimize(eng, job, stats, auto_progress, live, scorer)
+                        if job.get("checkpoints"):
+                            lora = job["lora"]
+                            stem = os.path.splitext(os.path.basename(lora))[0]
                     else:
                         abl, auto = optimize(eng, job, auto_progress, live.preview)
                 log.append(f"Auto Profiler | {stem} | load strength {auto.get('use_at', auto['strength']):.2f} | "
@@ -172,9 +175,16 @@ def main(job_path):
                 if embed is not None and isinstance(abl, dict):
                     abl["embedder"] = embed_label          # the report names the embedder its likeness comes from
         html, sidecar = write_report(desc, lora, stats, abl, report, labels, auto=auto)
-    except BaseException:
+    except BaseException as exc:
         if mode == "auto":
-            live.update("Profile interrupted. See the Profiler log.", stopped=True)
+            # Keep the last stage visible after a restart even if no journal was created.
+            detail = " ".join(str(exc).split())[:360]
+            if isinstance(exc, torch.cuda.OutOfMemoryError):
+                detail = "GPU memory exhausted. Free VRAM or use block swapping. " + detail
+            try:
+                live.update(f"Profile interrupted · {type(exc).__name__} · {detail}", stopped=True)
+            except OSError:
+                logging.exception("Could not save the interrupted profile message.")
         raise
     finally:
         if eng is not None:
