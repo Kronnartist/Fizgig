@@ -125,6 +125,16 @@ def test_trials_launch_actual_block_selection_and_controls(tmp_path):
             assert "--train_blocks" not in cmd
         else:
             assert cmd[cmd.index("--train_blocks") + 1].split(",") == [f"block_{i}" for i in range(18)]
+    legacy = dict(base)
+    legacy.pop("KREA2_VALIDATION", None)
+    cmd = plan(legacy).stages[-1].cmd
+    assert cmd[cmd.index("--krea2_raw_every") + 1] == "3"
+    for label, interval in form.KREA2_VALIDATION.items():
+        cmd = plan({**base, "KREA2_VALIDATION": label}).stages[-1].cmd
+        if interval is None:
+            assert "--krea2_raw_every" not in cmd
+        else:
+            assert cmd[cmd.index("--krea2_raw_every") + 1] == str(interval)
     for change in (dict(KREA2_SCORE=False), dict(SAMPLE_SEED="0"), dict(SAMPLE_ENABLED=False),
                    dict(FAMILY_TURBO_ON=False, FAMILY_TURBO_STRENGTH="0")):
         assert plan({**base, **change}).problems

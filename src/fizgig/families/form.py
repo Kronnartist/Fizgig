@@ -80,6 +80,19 @@ def caption_dropout_share(label):
     except ValueError:
         return 0.0
 
+# A single selector makes the RAW cadence and the post-training render budget explicit.
+KREA2_VALIDATION = {
+    "Turbo first - RAW every 3 checks": 3,
+    "Turbo only": 0,
+    "Turbo first - RAW every check": 1,
+    "Turbo first - RAW every 2 checks": 2,
+    "Turbo first - RAW every 4 checks": 4,
+    "Turbo first - RAW every 6 checks": 6,
+    "Turbo first - RAW every 8 checks": 8,
+    "Full - RAW and Turbo every check": None,
+}
+KREA2_DEFAULT_VALIDATION = next(iter(KREA2_VALIDATION))
+
 # the desktop app's self.settings defaults (lora_trainer_gui.py), for the keys these forms carry
 DEFAULTS = {
     "LORA_NAME": "", "LEARNING_RATE": "4e-4", "LORA_LR_RATIO": "1", "NETWORK_DIM": "4", "NETWORK_ALPHA": "4",
@@ -465,11 +478,17 @@ def form(desc):
                  "Requires identity scoring. End after three comparable declines from the best, from epoch 6. "
                  "Keeps the best numbered checkpoint and saves the current state normally.", default=False),
             _row("KREA2_PAIR", "Krea 2 • Compare RAW and Turbo", "check",
-                 "Compare the first prompt at 28 steps, CFG 4.5. With scoring, render all prompts and rank both modes.", default=False),
+                 "Add RAW previews at 28 steps and CFG 4.5 on the schedule below. With identity scoring, "
+                 "compare all prompts. Otherwise compare the first prompt.", default=False),
             _row("KREA2_CALIBRATE", "Krea 2 • Calibrate top 3 after training", "check",
-                 "Includes scoring and RAW comparison. Needs fixed-seed Turbo Samples with a visible face. "
-                 "After the final model is saved, test up to three checkpoints with the highest mean face similarity "
-                 "across RAW and Turbo. Up to 30 extra renders per prompt. See Krea 2 Lab for results.", default=False),
+                 "Includes scoring and follows the validation schedule below. Use fixed-seed Turbo Samples "
+                 "with a visible face. After the final save, test the three closest identity matches at different "
+                 "LoRA strengths. See Krea 2 Lab for results.", default=False),
+            _row("KREA2_VALIDATION", "Krea 2 • Validation schedule", "choice",
+                 "Applies to comparison or calibration. One check is a scheduled preview with a saved checkpoint. "
+                 "Turbo first uses Turbo for early stop and calibration, with up to 11 extra images per prompt. "
+                 "Full uses both modes and up to 30 extra images per prompt. Turbo only skips RAW entirely.",
+                 choices=KREA2_VALIDATION, default=KREA2_DEFAULT_VALIDATION),
         ]
     if desc.training_maps:
         params.append(_row("TRAINING_MAPS", "Training maps (watch what your LoRA is learning)",
@@ -1343,7 +1362,8 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
     checkpoint (Klein's Distilled) is."""
     hidden, disabled, notes, force, actions = set(), set(), {}, {}, {}
     if desc.key == "krea2" and _kind(desc, values) != "standard":
-        hidden.update(("KREA2_PROFILE", "KREA2_SCORE", "KREA2_STOP", "KREA2_PAIR", "KREA2_CALIBRATE"))
+        hidden.update(("KREA2_PROFILE", "KREA2_SCORE", "KREA2_STOP", "KREA2_PAIR", "KREA2_CALIBRATE",
+                       "KREA2_VALIDATION"))
     disabled_choices = {}                         # {key: {choice: why}}: single choices greyed in a row of pills
     poll = False                                  # something is under way (a download): the page asks again soon
     ck_turbo = False                              # previews on a preview checkpoint that takes the Turbo LoRA
@@ -1947,6 +1967,7 @@ def inputs(desc, values, *, models, python, repo_dir, image_folder, cache_root, 
         blocks_swap=s("BLOCKS_SWAP"), enable_cache=b("ENABLE_CACHE"), resuming=bool(s("RESUME_TRAINING")),
         block_swap_ring_size=s("SWAP_RING_SIZE") if desc.swap_ring_size else "2 (default)",
         native_gqa=b("NATIVE_GQA"),
+        krea2_raw_every=KREA2_VALIDATION.get(s("KREA2_VALIDATION"), KREA2_VALIDATION[KREA2_DEFAULT_VALIDATION]),
         krea2_lab=[k.lower() for k in ("PROFILE", "SCORE", "STOP", "PAIR", "CALIBRATE")
                    if b("KREA2_" + k) or (k in ("SCORE", "PAIR") and b("KREA2_CALIBRATE"))]
                   if desc.key == "krea2" and kind == "standard" else [],

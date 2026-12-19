@@ -43,13 +43,28 @@ The report recommends separate epochs for likeness, prompt match and balance. **
 
 **Stop on sustained decline** is optional and requires scoring. Starting at epoch 6, three consecutive comparable checks after the best epoch must each be down by at least 0.015 in balance and either 0.02 in prompt match or 0.04 in likeness. A plateau alone never triggers a stop. A changed recipe or failed check breaks the streak. Early stopping waits for a local epoch boundary outside a shared training round. Pause takes priority. The normal final model and any requested end state reflect the last completed epoch. The recommended earlier checkpoint keeps its numbered filename.
 
-**Compare RAW and Turbo** pairs the first prompt visually. RAW runs without the Turbo adapter for 28 steps at CFG 4.5. Turbo uses your Samples recipe. With **Recommend an identity checkpoint** enabled, both modes render all prompts at matching seeds and canvas sizes. Results show separate picks for balance, likeness and prompt match. A warning highlights different best epochs. A missed face in one mode leaves the other score available. Paired early stopping needs sustained declines in both modes.
+### Choose the validation schedule
 
-**Calibrate top 3 after training** includes identity scoring and comparison. Use Turbo Samples with a fixed nonzero seed. During training the Lab ranks ordinary RAW and Turbo previews at LoRA strength 1.00. It keeps the scheduled saves and early stopping rules. Pick at least three matching save and preview epochs to give the sweep three candidates.
+Use **Compare RAW and Turbo** for side-by-side previews, or **Calibrate top 3 after training** to include identity scoring and test LoRA strength. Both use **Validation schedule**. Keep the Turbo adapter enabled in Samples with a fixed nonzero seed. Scoring alone still uses the ordinary preview without adding any RAW images.
 
-After training ends normally or through early stopping, Fizgig saves the final LoRA and any requested resume state first. The Lab then selects up to three available numbered checkpoints with the highest mean AdaFace similarity across both modes at 1.00. Both modes need valid scores under the latest matching recipe and references. Average prompt similarity breaks ties. A pause or manual stop before the final save skips calibration.
+| Schedule | During training | After training, if calibration is on |
+| --- | --- | --- |
+| **Turbo first** (default) | Turbo at each check. RAW every 3 checks by default, adjustable to 1, 2, 3, 4, 6 or 8. | Rank by Turbo likeness. Up to 11 extra Turbo images per prompt. |
+| **Turbo only** | Skip RAW. | Same Turbo shortlist and strength tests. |
+| **Full** | RAW and Turbo at each check. | Rank by average likeness across both modes. Up to 30 extra images per prompt. |
 
-The Lab reloads each selected adapter and tests 0.50, 0.65, 0.80, 0.90, 1.00 and 1.20 separately in RAW and Turbo. It reuses the original 1.00 measurements and complete matching grids from resumed runs. This costs at most 30 extra renders per prompt after training. **Refresh results** shows progress and each mode’s strongest face match with prompt match breaking ties. The final model, resume state and Turbo adapter strength stay unchanged. Compare the resulting images before choosing a deployment strength.
+One check is a scheduled preview with a saved checkpoint. If these coincide every two epochs, the default RAW checks fall at epochs 6, 12, 18 and so on. A resume counts earlier checks with the same preview settings. Changing the prompts or seeds starts a separate count. **Refresh results** shows the next RAW check. The schedule applies to new launches and resumes. Older settings without a schedule use the app default.
+
+Turbo uses the training model with your Samples Turbo adapter and settings. RAW uses the same canvas and seeds without the adapter, at 28 steps and CFG 4.5. The Lab pairs the first prompt visually. When scoring is enabled it measures all prompts in each scheduled mode. The report lists separate picks for balance, likeness and prompt match. A missed face in one mode leaves the other score available. Turbo first and Turbo only use Turbo scores for early stopping. Full requires sustained decline in both modes.
+
+### Calibrate the three closest identity matches
+
+After a normal finish or early stop, Fizgig saves the final LoRA and any requested resume state. The Lab then selects up to three available numbered checkpoints with the highest AdaFace similarity at strength 1.00 for the latest matching recipe and references. Prompt similarity breaks ties. A pause or manual stop before the final save skips calibration.
+
+- **Turbo first** and **Turbo only** use every valid Turbo candidate, including epochs without RAW scores. They test 0.65, 0.90 and 1.20 on each and reuse the 1.00 measurements. Only the strongest checkpoint gets a second pass at one or two nearby strengths. A low winner at 0.65 also gets a 0.50 test. The recommendation is for Turbo.
+- **Full** requires both scores and tests 0.50, 0.65, 0.80, 0.90, 1.00 and 1.20 in each mode. It recommends a strength separately for RAW and Turbo.
+
+Both schedules reuse matching measurements on resume. **Refresh results** shows progress and the strongest measured face match, with prompt match breaking ties. Each schedule searches a different set of strengths and may select a different winner. The final model, resume state and Turbo adapter strength stay unchanged. Compare the images before choosing a deployment strength.
 
 Reports live under `<output>/krea2_lab/<run>/report.json`, alongside the RAW images and paired PNGs. They contain prompts, reference filenames and measured settings. They are separate from the training checkpoints. Remove this folder separately when clearing an experiment.
 
@@ -74,4 +89,4 @@ $env:PYTHONPATH = "src"
 .\venv\Scripts\python.exe -m fizgig.scripts.profile_krea2 .\user_data\models\krea2_raw_bf16.safetensors
 ```
 
-The benchmark uses synthetic inputs and frozen weights. The trainer also accepts `--krea2_lab profile,score,stop,pair` with `--krea2_folder <photos>` for references. Select only the flags needed. Scoring and pairing require scheduled previews. Pairing also requires the Turbo LoRA.
+The benchmark uses synthetic inputs and frozen weights. The trainer also accepts `--krea2_lab profile,score,stop,pair` with `--krea2_folder <photos>` for references. Select only the flags needed. Scoring and pairing require scheduled previews. Pairing also requires the Turbo LoRA. Add `calibrate` to the comma-separated list to test the top three after training. For `pair` or `calibrate`, pass `--krea2_raw_every 3` for the app default or `--krea2_raw_every 0` for Turbo only. Omitting the CLI interval preserves the full paired behavior of existing scripts.

@@ -1216,7 +1216,8 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                  lr_boost=None, share_worker=None, masked_training=False, mask_floor=0.1, mask_prior=0.0,
                  background_kept="1", face_weight=1.0, face_area="face", face_cycle="1:0", face_until="0:0",
                  caption_dropout=0.0, stage_dataset_config=None, stage_until=0.3, stage_blend=0.1,
-                 batch_size_auto=False, send_only_swap=False, krea2_lab="", krea2_folder=""):
+                 batch_size_auto=False, send_only_swap=False, krea2_lab="", krea2_folder="",
+                 krea2_raw_every=None):
     desc = get_family(family)
     if desc is None or not desc.training_ready:
         raise RuntimeError(f"unknown or untrainable family {family!r}")
@@ -1232,6 +1233,8 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
     lab_flags = set(filter(None, krea2_lab.split(","))) if family == "krea2" and not share_worker else set()
     if lab_flags and (finetune or slider_pairs or slider_prompts):
         raise ValueError("Krea 2 Lab is for standard LoRA and LoKR runs.")
+    if krea2_raw_every is not None and krea2_raw_every < 0:
+        raise ValueError("Krea 2 RAW interval must be zero or positive.")
     if "calibrate" in lab_flags:
         lab_flags.update(("score", "pair"))
     if "stop" in lab_flags and "score" not in lab_flags:
@@ -2417,7 +2420,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                 "compact": getattr(driver, "compact_transfer", False), "precision": precision, "swap": blocks_to_swap,
                 "native_gqa": native_gqa, "optimizer": optimizer_type, "network": network_type,
                 "rank": network_dim, "lr": learning_rate, "blocks": sorted(train_blocks or []), "seed": seed,
-            })
+            }, raw_every=krea2_raw_every)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             logger.warning("[Krea 2 Lab] monitor unavailable, training continues: %s", exc)
     previews_off = [False]
@@ -3710,6 +3713,9 @@ def setup_parser():
     p.add_argument("--native_gqa", action="store_true",
                    help="Krea 2: attention on each picture's own token count, unpadded, with SDPA's enable_gqa (no repeated "
                         "key/value heads)")
+    p.add_argument("--krea2_raw_every", type=int, metavar="N",
+                   help="Krea 2 pair/calibrate: Turbo first, RAW every N checks (0 disables RAW). "
+                        "Omit for full paired validation and calibration.")
     p.add_argument("--krea2_lab", default="", help="Krea 2 only: comma-separated profile,score,stop,pair,calibrate")
     p.add_argument("--krea2_folder", default="", help="Krea 2 reference photos for identity scoring")
     p.add_argument("--training_maps", action="store_true",
@@ -3970,7 +3976,7 @@ def main():
         slider_pairs=a.slider_pairs, slider_diff_weight=a.slider_diff_weight, slider_prompts=a.slider_prompts,
         slider_guidance=a.slider_guidance, slider_anchors=a.slider_anchors or (),
         slider_anchor_weight=a.slider_anchor_weight, slider_bank=a.slider_bank, slider_bank_res=a.slider_bank_res,
-        krea2_lab=a.krea2_lab, krea2_folder=a.krea2_folder,
+        krea2_lab=a.krea2_lab, krea2_folder=a.krea2_folder, krea2_raw_every=a.krea2_raw_every,
         train_blocks=[b.strip() for b in a.train_blocks.split(",") if b.strip()] or None,
         metadata_title=a.metadata_title, metadata_author=a.metadata_author,
         metadata_description=a.metadata_description, metadata_license=a.metadata_license,

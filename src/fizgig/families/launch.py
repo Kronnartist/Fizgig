@@ -1384,6 +1384,8 @@ def train_command(desc, inputs, plan):
                                   ("--speed_lora_strength" in cmd and cmd[cmd.index("--speed_lora_strength") + 1] == "0")):
                 plan.problems.append("RAW comparison needs the Krea 2 Turbo LoRA enabled in Samples and Preferences.")
         cmd += ["--krea2_lab", ",".join(lab), "--krea2_folder", st["image_folder"]]
+        if "pair" in lab and st.get("krea2_raw_every") is not None:
+            cmd += ["--krea2_raw_every", str(st["krea2_raw_every"])]
     if (desc.identity_blocks and st.get("FAMILY_FAST_ID")
             and not (slider_on(desc, st) or edit_on(desc, st) or ft_on(desc, st))):
         cmd += ["--train_blocks", ",".join(desc.identity_blocks)]

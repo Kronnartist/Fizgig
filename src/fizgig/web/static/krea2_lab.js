@@ -3,7 +3,7 @@
 // The fork guide only navigates. It never changes form values, queues work or starts a scan.
 const k2Options = [
   ["PROFILE", "Profiling"], ["SCORE", "Identity scoring"], ["PAIR", "RAW + Turbo"],
-  ["STOP", "Early stop"], ["CALIBRATE", "Top 3 after training"],
+  ["STOP", "Early stop"], ["CALIBRATE", "Top 3 after training"], ["VALIDATION", "Validation"],
 ];
 
 const k2Presets = [
@@ -61,8 +61,9 @@ function k2Guide() {
       call("Show preset picker", () => k2Reveal($("presets")))]],
     ["Scoring", () => [
       text("Find the best epoch", "Identity scoring uses AdaFace for likeness and OpenCLIP for prompt match. The report picks an epoch for each and one for balance. Use a visible face, a fixed seed and matching save and preview intervals."),
-      text("Compare RAW and Turbo", "Enable identity scoring and RAW + Turbo to compare the same prompts and seeds. RAW uses 28 steps at CFG 4.5. Turbo uses your Samples settings. When paired, early stopping requires sustained decline in both modes."),
-      text("Find a LoRA strength", "Training compares checkpoints at 1.00. Once the final model is saved, the Lab tests up to three checkpoints with the highest average face similarity across RAW and Turbo. It tries six strengths from 0.50 to 1.20 and recommends a separate winner for each mode. Prompt match breaks ties."),
+      text("Choose a validation schedule", "Turbo first scores every saved preview with your Turbo settings. RAW adds a comparison at 28 steps and CFG 4.5 every third check by default. Choose Turbo only to skip RAW. Full compares both every time and waits for both to decline before early stopping."),
+      text("Find a LoRA strength", "After the final save, Turbo first tests 0.65, 0.90 and 1.20 on the three strongest face matches. It reuses 1.00 and refines the winner. Full tests six strengths in each mode. Prompt match breaks ties."),
+      call("Show validation schedule", () => jump("VALIDATION")),
       call("Show results button", () => k2Reveal($("k2Results")))]],
     ["Performance", () => [
       text("See where time and memory go", "The profile records time per step and peak VRAM by epoch. On the RTX 5090 it also skips transferring unused caption padding. The new photo presets enable native grouped-query attention."),
@@ -95,19 +96,29 @@ function k2GuideState(hidden) {
   const note = $("k2Context");
   const calibrate = !!S.values.KREA2_CALIBRATE;
   const available = !hidden.has("KREA2_PROFILE");
+  const enabled = calibrate || S.values.KREA2_PAIR;
+  const schedule = S.values.KREA2_VALIDATION || $("f_KREA2_VALIDATION")?.value || "Full";
+  const full = schedule.startsWith("Full");
+  const only = schedule === "Turbo only";
   links.hidden = !available;
   note.textContent = !available ? "Lab checks are available for standard Krea 2 LoRA and LoKR runs."
-    : calibrate ? "Identity scoring and RAW + Turbo are included. The extra strength renders run after the final save, up to 30 per prompt."
-    : S.values.KREA2_STOP && !S.values.KREA2_SCORE ? "Enable identity scoring to use early stop." : "";
+    : !calibrate && S.values.KREA2_STOP && !S.values.KREA2_SCORE ? "Enable identity scoring to use early stop."
+    : !enabled ? ""
+    : !$("f_KREA2_VALIDATION") ? "Restart Fizgig after training to load the new validation schedules."
+    : schedule + ". " + (only ? "RAW comparisons are off. " : "") +
+      (calibrate ? "Identity scoring included. After the final save, up to " + (full ? "30 RAW and Turbo" : "11 Turbo") +
+        " images per prompt for strength testing." : "A check is a scheduled preview with a saved checkpoint.");
   note.hidden = !note.textContent;
   links.querySelectorAll("button").forEach((button, i) => {
     const key = k2Options[i][0];
-    const included = calibrate && (key === "SCORE" || key === "PAIR");
-    const on = included || !!S.values["KREA2_" + key];
+    const included = calibrate && (key === "SCORE" || (key === "PAIR" && !only));
+    const on = key === "VALIDATION" ? enabled : included || (key === "PAIR" ? !only && enabled : !!S.values["KREA2_" + key]);
     const input = $("f_KREA2_" + key);
+    button.hidden = key === "VALIDATION" && !input;
     button.disabled = !input || hidden.has("KREA2_" + key);
     button.classList.toggle("k2-on", on);
-    button.querySelector("b").textContent = included ? "Included" : on ? "On" : "Off";
+    button.querySelector("b").textContent = key === "VALIDATION" ? schedule.split(" - ")[0]
+      : included ? "Included" : on ? "On" : "Off";
     input?.closest(".form-row")?.classList.add("k2-feature");
   });
 }
@@ -252,16 +263,28 @@ function krea2Lab() {
         details.append(hint([cfg.gpu, cfg.precision, cfg.native_gqa ? "Native GQA" : "", cfg.optimizer, cfg.swap + " swapped", "Seed " + cfg.seed,
           cfg.compact ? "Compact transfers" : "", cfg.blocks.join(", ")].filter(Boolean).join(" · ")));
         if (d.stopped) details.append(hint("Early stop at epoch " + d.stopped + "."));
+        const turboFirst = Number.isInteger(d.raw_every);
+        if (turboFirst) {
+          const last = d.checks.at(-1);
+          const every = d.raw_every;
+          const remaining = every && last?.check ? every - last.check % every : null;
+          const cadence = !every ? "Turbo only" : every === 1 ? "Turbo first · RAW every check"
+            : "Turbo first · RAW every " + every + " checks" +
+              (remaining ? " · Next RAW in " + remaining + (remaining === 1 ? " check" : " checks") : "");
+          details.append(hint(cadence + ". Turbo scores determine early stopping and the strength shortlist."));
+        }
         const sweep = d.calibration;
         if (sweep) {
           const interrupted = ["stopped", "failed", "paused"].includes(d.result) &&
             ["pending", "running"].includes(sweep.status);
           const status = interrupted ? "incomplete" : sweep.status === "pending" ? "scheduled after the final save" :
-            sweep.status === "running" ? "testing " + pick(sweep.current) + (sweep.mode ? " · " + sweep.mode : "") :
+            sweep.status === "running" ? (sweep.refine ? "refining " : "testing ") +
+              pick(sweep.current ?? sweep.epochs[0]) + (sweep.mode ? " · " + sweep.mode : "") :
             sweep.status;
           details.append(el("strong", {text: "Post-training calibration · " + status}));
           if (sweep.reason) details.append(hint(sweep.reason));
-          if (sweep.epochs.length) details.append(hint("Highest average face similarity at 1.00 · " +
+          if (sweep.epochs.length) details.append(hint((turboFirst ? "Highest Turbo face similarity" :
+            "Highest average face similarity") + " at 1.00 · " +
             sweep.epochs.map(pick).join(" · ") + " · " + (sweep.completed || []).length + " of " +
             sweep.epochs.length + " checked. Each mode favors likeness, with prompt match breaking ties."));
         }
@@ -282,14 +305,17 @@ function krea2Lab() {
           details.append(table(["Epoch", "Mode", "Face", "CLIP", "Balance", "Seeds"], rows));
           for (const c of d.checks) {
             if (!c.grid || (sweep && !sweep.epochs.includes(c.epoch))) continue;
-            const scores = Object.entries(c.grid).flatMap(([mode, grid]) => grid.map(p =>
+            const strengths = sweep?.strengths && [...sweep.strengths,
+              ...(sweep.refine?.epoch === c.epoch ? sweep.refine.strengths : [])];
+            const scores = Object.entries(c.grid).filter(([mode]) => !turboFirst || mode === "turbo")
+              .flatMap(([mode, grid]) => grid.filter(p => !strengths || strengths.includes(p.strength)).map(p =>
               [title(mode), p.strength.toFixed(2), fmt(p.face), fmt(p.clip), fmt(p.balance), p.error || ""]));
             details.append(el("details", {}, el("summary", {text: pick(c.epoch) + " · Strength scores"}),
               table(["Mode", "Strength", "Face", "CLIP", "Balance", "Notes"], scores)));
           }
         }
         if (d.best && modes.length < 2) {
-          details.append(el("strong", {text: "Recommended · " + d.name + "-" +
+          details.append(el("strong", {text: (turboFirst ? "Best balance at 1.00" : "Recommended") + " · " + d.name + "-" +
             String(d.best).padStart(6, "0") + ".safetensors"}),
             hint("Likeness " + pick(d.likeness) + " · Prompt match " + pick(d.adherence) +
               " · References " + (d.references || []).join(", ")));
@@ -337,8 +363,8 @@ function krea2Lab() {
     line(button("Check dataset", inspect, "k2Inspect"), button("Review and balance photos", review), button("Refresh results", results, "k2Results")),
     hint("Review one subject per folder. Photos stay local. First use may download face models and OpenCLIP (~605 MB). " +
       "Copying creates an independent subset under training_data and leaves your source files alone."),
-    hint("Enable scoring and RAW comparison together for separate epoch picks. Calibrate top 3 after training includes " +
-      "both and tests the three strongest identity matches after training."),
+    hint("Calibrate top 3 after training includes identity scoring. Use the validation schedule to choose how often " +
+      "RAW runs. Turbo first refines the best Turbo match. Full tests both modes on all three checkpoints."),
     el("details", {}, el("summary", {id: "k2Plan", text: "Plan a LoRA experiment"}),
       hint("One run per combination, up to 12. Alpha matches rank. Rates are constant, without per-image adjustments or recaptioning. Each run profiles performance, " +
         "saves every epoch and previews every epoch if Samples are on. Other settings come from the current form."),

@@ -12,9 +12,9 @@ from fizgig.krea2 import curation, lab
 from fizgig.web.krea2_lab import export_subset
 
 
-def monitor(tmp_path, monkeypatch, flags, start=0):
+def monitor(tmp_path, monkeypatch, flags, start=0, raw_every=None):
     monkeypatch.setattr(lab, "comparison", lambda *args: None)
-    tracker = lab.Lab(tmp_path, "run", flags, tmp_path, start, {})
+    tracker = lab.Lab(tmp_path, "run", flags, tmp_path, start, {}, raw_every=raw_every)
 
     def measure(images, prompts):
         assert len(images) == len(prompts)
@@ -28,15 +28,17 @@ def monitor(tmp_path, monkeypatch, flags, start=0):
     return tracker
 
 
-def evaluate(tracker, epoch, raw, turbo, recipe=42):
+def evaluate(tracker, epoch, raw, turbo, recipe=42, renders=None, optimum=1.2):
     prompts = ["portrait", "outdoors"]
 
     def render(directory, mode="raw", strengths=(), saved_epoch=None):
+        if renders is not None:
+            renders.append((saved_epoch or epoch, mode, strengths))
         if not strengths:
             return [(p, raw) for p in prompts]
         assert saved_epoch is not None
-        optimum = .65 if mode == "raw" else 1.2
-        return [Frame(p, .9 - abs(s - optimum)) for p in prompts for s in strengths]
+        target = .65 if mode == "raw" else optimum
+        return [Frame(p, .9 - abs(s - target)) for p in prompts for s in strengths]
 
     class Frame(tuple):
         def __new__(cls, prompt, score):
@@ -150,6 +152,101 @@ def test_partial_failure_keeps_other_mode_and_never_stops(tmp_path, monkeypatch)
     assert run.stop
 
 
+def test_turbo_cadence_over_sparse_saves_and_resume(tmp_path, monkeypatch):
+    flags = {"pair", "score"}
+    renders = []
+    run = monitor(tmp_path, monkeypatch, flags, raw_every=3)
+    for epoch in (4, 8):
+        evaluate(run, epoch, .5, .7, renders=renders)
+    run = monitor(tmp_path, monkeypatch, flags, start=8, raw_every=3)
+    for epoch in (12, 16, 20, 24):
+        evaluate(run, epoch, .5, .7, renders=renders)
+    assert renders == [(12, "raw", ()), (24, "raw", ())]
+    assert all("turbo" in r["modes"] for r in run.report["checks"])
+    row = evaluate(run, 28, .4, .7, recipe=123, renders=renders)
+    assert row["check"] == 1 and not row["raw_due"] and "raw" not in run.report["modes"]
+
+
+@pytest.mark.parametrize("interval", [0, 1, 3])
+def test_turbo_shortlist_and_refine_only_the_winner(tmp_path, monkeypatch, interval):
+    flags = {"pair", "calibrate", "score"}
+    run = monitor(tmp_path, monkeypatch, flags, raw_every=interval)
+    net = fake_net(tmp_path, [1, 2, 3, 4, 5])
+    renders = []
+    for i, (raw, turbo) in enumerate(((.99, .1), (.2, .6), (None, .98), (.3, .7)), 1):
+        evaluate(run, i, raw, turbo, renders=renders)
+    assert len(renders) == (4 // interval if interval else 0)
+    assert all(mode == "raw" and not strengths for _, mode, strengths in renders)
+    renders.clear()
+    run.finish(net)
+    state = run.report["calibration"]
+    assert state["status"] == "complete" and state["completed"] == [3, 4, 2]
+    assert renders == [(i, "turbo", (.65, .9, 1.2)) for i in (3, 4, 2)] + [(3, "turbo", (.95, 1.1))]
+    assert set(run.report["calibrated"]) == {"turbo"}
+    assert run.report["calibrated"]["turbo"]["strength"] == 1.
+    renders.clear()
+    net.loaded.clear()
+    run = monitor(tmp_path, monkeypatch, flags, start=4, raw_every=interval)
+    evaluate(run, 5, .4, .2, renders=renders)
+    renders.clear()
+    run.finish(net)
+    assert not renders and not net.loaded
+    assert run.report["calibration"]["status"] == "complete"
+
+
+@pytest.mark.parametrize("optimum,refine", [(.5, (.5, .8)), (.95, (.8, .95)), (1.2, (1.1,))])
+def test_turbo_refinement_boundaries(tmp_path, monkeypatch, optimum, refine):
+    run = monitor(tmp_path, monkeypatch, {"score", "pair", "calibrate"}, raw_every=0)
+    net = fake_net(tmp_path, [1])
+    renders = []
+    evaluate(run, 1, .1, .3, renders=renders, optimum=optimum)
+    run.finish(net)
+    assert renders[-1] == (1, "turbo", refine)
+    assert run.report["calibrated"]["turbo"]["strength"] == optimum
+
+
+def test_switch_sweep_keeps_cache_and_filters_old_results(tmp_path, monkeypatch):
+    flags = {"score", "pair", "calibrate"}
+    net = fake_net(tmp_path, [1, 2, 3])
+    run = monitor(tmp_path, monkeypatch, flags)
+    evaluate(run, 1, .95, .96)
+    run.finish(net)
+    run = monitor(tmp_path, monkeypatch, flags, start=1, raw_every=0)
+    renders = []
+    evaluate(run, 2, .4, .4, renders=renders)
+    run.finish(net)
+    assert renders == [(2, "turbo", (.65, .9, 1.2)), (1, "turbo", (.95, 1.1))]
+    assert set(run.report["calibrated"]) == {"turbo"}
+    run = monitor(tmp_path, monkeypatch, flags, start=2)
+    evaluate(run, 3, .1, .3)
+    run.finish(net)
+    assert set(run.report["calibrated"]) == {"turbo", "raw"}
+    assert run.report["calibration"]["epochs"] == [1, 3]
+
+
+def test_live_turbo_override_never_substitutes_raw_for_turbo(tmp_path, monkeypatch):
+    run = monitor(tmp_path, monkeypatch, {"score", "pair", "calibrate"}, raw_every=3)
+    evaluate(run, 1, .1, .4)
+    run.evaluate(2, [("portrait", .9)], ["portrait"], {"turbo": 0}, False, None)
+    row = run.report["checks"][-1]
+    assert "Turbo is off" in row["pair_error"] and not row["modes"]
+    net = fake_net(tmp_path, [1, 2])
+    run.finish(net)
+    assert not net.loaded and run.report["calibration"]["status"] == "skipped"
+
+
+def test_turbo_stop_uses_only_consecutive_valid_turbo_checks(tmp_path, monkeypatch):
+    run = monitor(tmp_path, monkeypatch, {"score", "pair", "stop"}, raw_every=3)
+    evaluate(run, 3, .1, .8)
+    for epoch in range(4, 7):
+        evaluate(run, epoch, .9, None if epoch == 5 else .55)
+    assert not run.stop
+    evaluate(run, 7, .95, .5)
+    assert not run.stop
+    evaluate(run, 8, .99, .4)
+    assert run.stop
+
+
 def test_review_prefers_diversity_and_excludes_unreliable_faces():
     a, b, c, d, e = np.eye(5)
 
@@ -224,5 +321,6 @@ def test_photo_preset_through_training_plan(tmp_path, label):
     assert ("--dop" in cmd) == (label == "Multi-Identity")
     if label == "Identity Ultra":
         assert cmd[cmd.index("--krea2_lab") + 1] == "profile,score,pair,calibrate"
+        assert cmd[cmd.index("--krea2_raw_every") + 1] == "3"
     if label == "5090 Maximum Speed":
         assert cmd[cmd.index("--precision") + 1] == "int8"
