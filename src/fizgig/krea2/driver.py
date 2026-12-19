@@ -222,6 +222,21 @@ class Krea2Driver(FamilyDriver):
         return out
 
     # ---- training -------------------------------------------------------------------------------
+    def batch_cond(self, batch, device):
+        """On the 5090 avoid copying the encoder's padding over PCIe. Keep the full mask and
+        layout for batch stacking, maps and caption dropout. Only valid rows reach text fusion."""
+        h, m = batch.get("cond__hidden_states"), batch.get("cond__attention_mask")
+        if (getattr(self, "compact_transfer", False) and torch.device(device).type == "cuda"
+                and torch.is_tensor(h) and torch.is_tensor(m) and h.device.type == m.device.type == "cpu"
+                and h.ndim == 4 and h.shape[:2] == m.shape and h.is_contiguous()):
+            index = m.reshape(-1).nonzero().flatten()
+            if 0 < index.numel() < m.numel() // 2:
+                rows = h.flatten(0, 1).index_select(0, index)
+                full = torch.zeros(h.shape, device=device, dtype=h.dtype)
+                full.flatten(0, 1).index_copy_(0, index.to(device), rows.to(device))
+                batch = {**batch, "cond__hidden_states": full}
+        return super().batch_cond(batch, device)
+
     @staticmethod
     def _sample_t(num_img_tokens, generator, min_t=0.0, max_t=1.0):
         """sample_krea2_timesteps: logit-normal base, shift exp(mu), rescaled INTO the window (never clamped)."""

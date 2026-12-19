@@ -3322,3 +3322,15 @@ label[title]:has(.tip-mark) { cursor: help; }
 /* the logs resize by dragging; app.js remembers the height */
 .console-terminal { resize: vertical; overflow: auto; min-height: 120px; max-height: none; flex-shrink: 0; }
 .console-terminal:empty { height: 0 !important; min-height: 0; resize: none; }
+
+/* Krea 2 experiment planner */
+.k2-lab summary {cursor:pointer; padding:10px 0; font-weight:600}
+.k2-lab > summary {padding:12px 16px; display:list-item}
+.k2-lab .k2-line {display:flex; align-items:center; flex-wrap:wrap; gap:10px 18px; margin:10px 0}
+.k2-lab label {display:inline-flex; gap:6px; align-items:center}
+.k2-lab input:not([type=checkbox]) {width:9em}
+.k2-lab .k2-table {max-width:100%; overflow-x:auto; margin:12px 0}
+.k2-lab table {border-collapse:collapse; width:100%; text-align:left; font-variant-numeric:tabular-nums}
+.k2-lab td, .k2-lab th {white-space:nowrap; border-bottom:1px solid var(--border); padding:6px 10px}
+.k2-lab img {width:100%; height:auto}
+.k2-lab p {overflow-wrap:anywhere; margin:8px 0}

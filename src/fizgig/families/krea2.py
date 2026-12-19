@@ -24,7 +24,8 @@ def _preset(rank, lr=1e-4, adaptive=None, epochs=30, slider=False, mp="0.25"):
         "DATASET_MEGAPIXELS": mp, "BLOCKS_SWAP": "Auto (detect from GPU)",
         "FAMILY_PRECISION": "Auto (fits your free VRAM)", "FAMILY_EMA": "0.98 (recommended)",
         "KREA2_LOSS_WATCH": True, "KREA2_PER_IMAGE_LR": True, "KREA2_AUTO_RECAPTION": False,
-        "KREA2_WARMUP_LOOK": False,
+        "KREA2_WARMUP_LOOK": False, "TARGET_LAYERS": "Full Model", "MIN_TIMESTEP": "", "MAX_TIMESTEP": "",
+        "KREA2_PROFILE": False, "KREA2_SCORE": False, "KREA2_STOP": False, "KREA2_PAIR": False,
         # a prompt slider's push strength: 3 on Krea 2 (Peter's slider tests, 1 Oct 2026; Qwen's is 2)
         "FAMILY_SLIDER_GUIDANCE": "3",
     }
@@ -167,6 +168,13 @@ KREA2 = FamilyDescription(
     # so the default 8 reads that noise as overshoot (measured: the rate crawled 1e-6 -> 4.3e-6 in an epoch)
     optimizer_families=(("txtfusion", ("txtfusion.",)), ("attn", (".attn.",)), ("mlp", (".mlp.",))),
     automagic_sign_window=16,
+    # Experimental ablations, with the same full timestep window for each comparison.
+    train_areas=(
+        ("Full Model", (), None),
+        ("All image blocks", tuple(f"block_{i}" for i in range(28)), None),
+        ("Early + middle", tuple(f"block_{i}" for i in range(18)), None),
+        ("Middle + late", tuple(f"block_{i}" for i in range(10, 28)), None),
+    ),
     network_types=("lora", "lokr"),
     slider_training=True,
     slider_guidance=3.0,              # Peter's slider tests (1 Oct 2026): 3 on Krea 2, where Qwen's 2 pushes too little
@@ -208,6 +216,10 @@ KREA2 = FamilyDescription(
     presets=(
         ("✨ Krea 2 Ultra Fast (rank 8, adaptive LR)", _preset(8, adaptive=("2e-4", "4e-4"))),
         ("✨ Krea 2 Standard (rank 32, full model)", _preset(32, epochs=64)),
+        ("✨ Krea 2 Identity 5090 (rank 32, 1 MP)", {
+            **_preset(32, lr=5e-5, epochs=30, mp="1.0"), "KREA2_PROFILE": True, "NATIVE_GQA": True,
+            "ADAPTIVE_LR_MIN": "5e-5", "ADAPTIVE_LR_MAX": "1e-4", "BATCH_SIZE": "1",
+        }),
         ("✨ Krea 2 LoKR (factor 8, 5e-5)", {**_preset(8, lr=5e-5), "NETWORK_TYPE": "LoKR (Kronecker)",
                                             "LOKR_FACTOR": "8", "ADAPTIVE_LR_MIN": "5e-5", "ADAPTIVE_LR_MAX": "1e-4"}),
         # Style: CAME at a fixed 5e-5, the MOSS-Image Style recipe (Peter, 28 Nov 2026): the style by epoch 20 on a

@@ -69,6 +69,7 @@ onnxruntime>=1.15.0
 
 # AI Captioning (Florence-2)
 timm>=0.9.0
+open_clip_torch==3.3.0  # optional Krea 2 identity validation on CPU
 
 # Misc
 pyyaml==6.0.3

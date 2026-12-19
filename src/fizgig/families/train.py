@@ -1216,7 +1216,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                  lr_boost=None, share_worker=None, masked_training=False, mask_floor=0.1, mask_prior=0.0,
                  background_kept="1", face_weight=1.0, face_area="face", face_cycle="1:0", face_until="0:0",
                  caption_dropout=0.0, stage_dataset_config=None, stage_until=0.3, stage_blend=0.1,
-                 batch_size_auto=False, send_only_swap=False):
+                 batch_size_auto=False, send_only_swap=False, krea2_lab="", krea2_folder=""):
     desc = get_family(family)
     if desc is None or not desc.training_ready:
         raise RuntimeError(f"unknown or untrainable family {family!r}")
@@ -1229,6 +1229,22 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                            "itself, so the two don't combine. Drop --context_lora_path.")
     driver = desc.load_driver()
     driver.set_options(dict(family_options or {}))      # before the data: an option may shape the dataset
+    lab_flags = set(filter(None, krea2_lab.split(","))) if family == "krea2" and not share_worker else set()
+    if lab_flags and (finetune or slider_pairs or slider_prompts):
+        raise ValueError("Krea 2 Lab is for standard LoRA and LoKR runs.")
+    if "stop" in lab_flags and "score" not in lab_flags:
+        raise ValueError("Krea 2 early stopping needs identity scoring.")
+    if "score" in lab_flags and (not krea2_folder or not sample_seed):
+        raise ValueError("Supply --krea2_folder and a fixed sample seed for identity scoring.")
+    if lab_flags - {"score", "stop", "profile", "pair"}:
+        raise ValueError("Unknown Krea 2 Lab option")
+    if lab_flags & {"score", "pair"} and (not sample_every_n_epochs or not sample_prompts or preview_checkpoint):
+        raise ValueError("Krea 2 Lab needs scheduled previews on the training model.")
+    if "pair" in lab_flags and (not speed_lora or speed_lora_strength == 0):
+        raise ValueError("Krea 2 comparison needs Turbo enabled.")
+    if "profile" in lab_flags:
+        driver.compact_transfer = torch.cuda.is_available() and "RTX 5090" in torch.cuda.get_device_name()
+        logger.info("[Krea 2 Lab] compact caption transfer: %s", driver.compact_transfer)
     if train_blocks:
         train_blocks = driver.expand_train_blocks(train_blocks)
     arch = desc.arch_id
@@ -1890,7 +1906,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         else:
             te = driver.load_text_encoder(te_path, device)
             encoded = driver.encode_text(te, sample_prompts)
-            if sample_cfg_scale > 1.0 or not desc.samples_cfg_free:
+            if sample_cfg_scale > 1.0 or not desc.samples_cfg_free or "pair" in lab_flags:
                 neg = driver.encode_text(te, [sample_negative or ""])[0]
         driver.unload_text_encoder(te)
         del te
@@ -2390,9 +2406,21 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                 evw.swap_out()
         logger.info(f"[save] {path}")
 
+    lab = None
+    if lab_flags:
+        from fizgig.krea2.lab import Lab
+        try:
+            lab = Lab(output_dir, output_name, lab_flags, krea2_folder, start_epoch, {
+                "gpu": torch.cuda.get_device_name() if torch.cuda.is_available() else "CPU",
+                "compact": getattr(driver, "compact_transfer", False), "precision": precision, "swap": blocks_to_swap,
+                "native_gqa": native_gqa, "optimizer": optimizer_type, "network": network_type,
+                "rank": network_dim, "lr": learning_rate, "blocks": sorted(train_blocks or []), "seed": seed,
+            })
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            logger.warning("[Krea 2 Lab] monitor unavailable, training continues: %s", exc)
     previews_off = [False]
 
-    def previews(epoch):
+    def previews(epoch, validate=False):
         """The epoch's previews. A preview that fails (out of memory, say) switches previews off for the rest of the
         run and training carries on, as the original Krea 2 trainer did: a picture is never worth the run."""
         if encoded is None or previews_off[0]:
@@ -2408,7 +2436,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                 if parked:
                     torch.cuda.empty_cache()
                     logger.info(f"[preview] {len(parked)} optimizer tensors parked on CPU for the preview")
-            _previews(epoch)
+            _previews(epoch, validate)
         except Exception as exc:
             previews_off[0] = True
             logger.warning(f"[previews] the epoch {epoch} preview failed ({type(exc).__name__}: {str(exc)[:200]}) - "
@@ -2434,7 +2462,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
     ck_tried = [None]                        # the preview checkpoint a live change last asked for
     compared = [0]                           # the helper's last Check picture request this run answered
 
-    def _previews(epoch):
+    def _previews(epoch, validate):
         conds, w, h, sd, prompts = encoded, sample_width, sample_height, sample_seed, sample_prompts
         steps_now, cfg_now, ask_steps, ask_cfg = sample_steps, sample_cfg_scale, asked_steps, asked_cfg
         speed_now = speed_desc.settings if (speed_lora and speed_desc) else None
@@ -2581,7 +2609,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             last_prompt[0] = prompts[-1] if prompts else None
             _record_prompts(sample_dir, output_name, epoch, prompts)
             return
-        hp = _helper_previews(output_dir) if not (slider or ref_latents or finetune) else None
+        hp = _helper_previews(output_dir) if not (slider or ref_latents or finetune or validate) else None
         compare = None  # Check picture: this round renders here too, and the helper's is compared with it
         if hp and hp.get("compare") and hp["compare"] == compared[0]:
             hp = {**hp, "compare": 0}                   # that request was this run's already
@@ -2662,6 +2690,25 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                          strengths=sample_strengths if epoch > 0 else (),   # before training the LoRA is all zero
                          look=(look_now := (_look_ready() if not ov or ov.get("look") is None   # as launched
                                             else ov["look"] != "" and _look_ready(ov["look"], ov.get("look_strength")))))
+        if validate:
+            def raw_render(directory):
+                if neg is None:
+                    raise ValueError("Missing RAW negative conditioning")
+                return _render_previews(
+                    driver, dit, net, vae, conds[:1], str(directory), epoch, output_name="raw",
+                    steps=28, cfg=4.5, neg=neg, width=w, height=h, seed=sd, ema=evw,
+                    lowmem=lowmem, swapped=bool(swapped), look=look_now)[0]
+
+            recipe = {"prompts": list(prompts), "seeds": [seed_at(sd, i) for i in range(len(prompts))], "size": [w, h],
+                      "cfg": cfg_now, "steps": steps_now, "turbo": strength_now if speed_now else 0,
+                      "negative": sample_negative or "", "look": bool(look_now)}
+            # Extra-strength renders follow each ordinary sample in the same prompt's group.
+            try:
+                lab.evaluate(epoch, local[::1 + len(sample_strengths or ())], prompts, recipe,
+                             speed_now is not None, raw_render)
+            except Exception:
+                lab.stop = False
+                logger.exception("[Krea 2 Lab] check failed, continuing training")
         if compare is not None:     # the helper's copy of this round, for Check picture (not for the gallery)
             rd, job = compare
             job["compare"] = [os.path.abspath(p) for p in local]
@@ -3299,6 +3346,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             between[0] = None
         torch.cuda.reset_peak_memory_stats()
         t0 = time.time()
+        lab_start = global_step
         _theirs = (_share_split(seed, epoch + 1, _share_keys, share_now[0]["frac"]) if share_now[0] is not None
                    else None)                       # the helper's images this epoch (both sides draw the same)
         warm["prev"] = None                  # an epoch's first step isn't timed against the last one's end
@@ -3480,6 +3528,12 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                     + (f"({automagic4_detail(optimizer)})  " if automagic4_detail(optimizer) else "")
                     + (f"({group_rates(optimizer)})  " if optimizer is not None and group_rates(optimizer) else "") +
                     f"peak VRAM {torch.cuda.max_memory_reserved() / 1024 ** 3:.1f} GB")
+        if lab is not None and "profile" in lab_flags:
+            try:
+                lab.profile(epoch + 1, time.time() - t0, global_step - lab_start,
+                            torch.cuda.max_memory_allocated(), torch.cuda.max_memory_reserved())
+            except OSError as exc:
+                logger.warning("[Krea 2 Lab] could not record profile: %s", exc)
         steplog.flush()
         if share_worker and epoch + 1 < int((share_now[0].get("epochs") or [share_now[0]["epoch"]])[-1]):
             continue                         # a round of several epochs: the LoRA goes back after its last
@@ -3536,8 +3590,12 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             state_saved = state(done)
             if state_saved:
                 prune_state_dirs(output_dir, output_name, keep_last_n_states)
+        if lab is not None:
+            lab.stop = False
         if sample_every_n_epochs and _preview_due(done):
-            previews(done)
+            validate = bool(lab is not None and lab_flags & {"score", "pair"} and
+                            (cadence or done == max_train_epochs))
+            previews(done, validate)
             # this epoch's checkpoint was saved before its preview existed, with the previous epoch's as its
             # thumbnail (#122): re-embed its own. An explicit --metadata_thumbnail (or "off") stays.
             if cadence and not (metadata_thumbnail or "").strip():
@@ -3555,6 +3613,16 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                 state(done, required=True)
             progress.close()
             sys.exit(0)
+        if lab is not None and lab.stop and done < max_train_epochs and share_now[0] is None:
+            lab.report["stopped"] = done
+            try:
+                lab.write()
+            except OSError:
+                logger.warning("[Krea 2 Lab] could not record stop epoch")
+            logger.info("[Krea 2 Lab] early stop at epoch %d. Recommended numbered checkpoint: epoch %d",
+                        done, lab.report["best"])
+            max_train_epochs = done  # normal final checkpoint and optional resume state use the completed epoch
+            break
         if anchor_losses:                # how far the dial moved its anchors this epoch (0 = not at all)
             logger.info(f"[slider] anchor loss, epoch {done}: {sum(anchor_losses) / len(anchor_losses):.5f} "
                         f"over {len(anchor_losses)} steps")
@@ -3624,6 +3692,8 @@ def setup_parser():
     p.add_argument("--native_gqa", action="store_true",
                    help="Krea 2: attention on each picture's own token count, unpadded, with SDPA's enable_gqa (no repeated "
                         "key/value heads)")
+    p.add_argument("--krea2_lab", default="", help="Krea 2 only: comma-separated profile,score,stop,pair")
+    p.add_argument("--krea2_folder", default="", help="Krea 2 reference photos for identity scoring")
     p.add_argument("--training_maps", action="store_true",
                    help="training maps: where a few fixed pictures are still wrong and where the LoRA acts, each epoch")
     p.add_argument("--training_maps_images", type=int, default=3, help="how many pictures the training maps follow")
@@ -3882,6 +3952,7 @@ def main():
         slider_pairs=a.slider_pairs, slider_diff_weight=a.slider_diff_weight, slider_prompts=a.slider_prompts,
         slider_guidance=a.slider_guidance, slider_anchors=a.slider_anchors or (),
         slider_anchor_weight=a.slider_anchor_weight, slider_bank=a.slider_bank, slider_bank_res=a.slider_bank_res,
+        krea2_lab=a.krea2_lab, krea2_folder=a.krea2_folder,
         train_blocks=[b.strip() for b in a.train_blocks.split(",") if b.strip()] or None,
         metadata_title=a.metadata_title, metadata_author=a.metadata_author,
         metadata_description=a.metadata_description, metadata_license=a.metadata_license,

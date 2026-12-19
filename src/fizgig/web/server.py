@@ -3712,7 +3712,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8", extra=extra)
         if path == "/welcome.mp4":                  # the welcome popup's tour (it ships with Fizgig: no network)
             return self._stream(os.path.join(STATIC_DIR, "welcome_v8.mp4"), attachment=False)  # ranged: it seeks
-        if path in ("/app.js", "/style.css", "/qrcode.js"):
+        if path in ("/app.js", "/style.css", "/qrcode.js", "/krea2_lab.js"):
             return self._file(os.path.join(STATIC_DIR, path[1:]),
                               "application/javascript; charset=utf-8" if path.endswith(".js") else "text/css")
         if path == "/icon.png":
@@ -4912,6 +4912,26 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json({"error": f"{name} is already there."}, 400)
                 os.makedirs(new)
                 return self.json({"ok": True, "path": new})
+            if path in ("/api/krea2/dataset", "/api/krea2/plan", "/api/krea2/queue", "/api/krea2/reports"):
+                from fizgig.web import krea2_lab
+                try:
+                    if path == "/api/krea2/reports":
+                        return self.json({"runs": krea2_lab.reports(history.runs())})
+                    if b.get("family") != "krea2":
+                        raise ValueError("Select Krea 2 on Training.")
+                    if path == "/api/krea2/dataset":
+                        folder = b.get("image_folder") or ""
+                        return self.json(krea2_lab.inspect_dataset(folder, b.get("values") or {}, folder_trigger(folder)))
+                    jobs, summaries = krea2_lab.plan_grid(b, get_family("krea2"), _plan, name_taken)
+                    if path == "/api/krea2/queue":
+                        with _lock:
+                            if _run["state"] in ("starting", "running", "paused") or (
+                                    _run["proc"] is not None and _run["proc"].poll() is None):
+                                raise ValueError("Wait for the current run to finish before queueing the experiment.")
+                            webqueue.add_krea2_grid(jobs)
+                    return self.json({"jobs": summaries})
+                except (OSError, ValueError, TypeError, OverflowError) as exc:
+                    return self.json({"error": str(exc)}, 400)
             if path in ("/api/queue/add", "/api/queue/update"):   # Add to queue (or a queued run edited): checked
                 fam, vals, folder = b.get("family", ""), b.get("values") or {}, b.get("image_folder") or ""  # like Start
                 editing = str(b.get("id") or "") if path == "/api/queue/update" else ""

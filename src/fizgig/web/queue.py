@@ -25,14 +25,33 @@ _lock = threading.Lock()
 _q = {"items": [], "held": False, "reason": "", "waiting": "", "timer": None, "for_pause": False, "failed": []}
 
 
-def _save():
+def _save(strict=False):
     tmp = QUEUE_FILE + ".tmp"
     try:
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(_q["items"], f, default=str)
         os.replace(tmp, QUEUE_FILE)
     except OSError:
-        pass
+        if strict:
+            raise
+
+
+def add_krea2_grid(jobs):
+    """Persist an entire experiment before making it visible. Never hold someone else's queue."""
+    items = [{"id": uuid.uuid4().hex[:10], "family": "krea2", "values": dict(values), "image_folder": folder,
+              "lora": name, "output_dir": out, "queued_at": time.strftime("%Y-%m-%d %H:%M")}
+             for values, folder, name, out in jobs]
+    with _lock:
+        if _q["items"] or _q["for_pause"]:
+            raise ValueError("Finish or clear the existing queue before adding an experiment.")
+        _q["items"] = items
+        try:
+            _save(strict=True)
+        except Exception:
+            _q["items"] = []
+            raise
+        _cancel_timer()
+        _q.update(held=True, waiting="", reason="Review the Krea 2 experiment, then press Start queue.")
 
 
 def load():

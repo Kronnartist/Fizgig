@@ -293,6 +293,7 @@ function triggerCheckBlock() {
 
 function renderSections(tab, host) {
   host.innerHTML = "";
+  if (tab === "training" && S.family === "krea2" && typeof krea2Lab === "function") host.append(krea2Lab());
   if (!S.secShut) S.secShut = {};
   for (const sec of S.fam.form.sections.filter((s) => s.tab === tab)) {
     // open or closed as the form says, or as you left it this session (a family switch redraws the cards)

@@ -46,7 +46,7 @@ Full fine-tuning (experimental, Krea 2 & MiniMax H3) needs more than the above a
 Clone the repo:
 
 ```bash
-git clone https://github.com/shootthesound/Fizgig.git
+git clone https://github.com/Kronnartist/Fizgig.git
 cd Fizgig
 ```
 

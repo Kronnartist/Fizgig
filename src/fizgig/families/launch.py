@@ -1369,6 +1369,21 @@ def train_command(desc, inputs, plan):
     if trig and trig.lower() != "trigger_word":
         cmd += ["--metadata_trigger_phrase", trig]
     cmd += _preview_flags(desc, st, plan, cmd)
+    if desc.key == "krea2" and st.get("krea2_lab"):
+        lab = st["krea2_lab"]
+        if "stop" in lab and "score" not in lab:
+            plan.problems.append("Krea 2 early stopping requires identity scoring.")
+        if {"pair", "score"}.intersection(lab):
+            if "--sample_prompts" not in cmd:
+                plan.problems.append("Krea 2 Lab needs Samples enabled with a prompt and preview interval.")
+            if "score" in lab and str(st["samples"].get("seed")).strip() == "0":
+                plan.problems.append("Krea 2 scoring needs a fixed, nonzero Samples seed.")
+            if "--preview_checkpoint" in cmd:
+                plan.problems.append("Use previews on the training model for Krea 2 Lab.")
+            if "pair" in lab and ("--speed_lora" not in cmd or
+                                  ("--speed_lora_strength" in cmd and cmd[cmd.index("--speed_lora_strength") + 1] == "0")):
+                plan.problems.append("RAW comparison needs the Krea 2 Turbo LoRA enabled in Samples and Preferences.")
+        cmd += ["--krea2_lab", ",".join(lab), "--krea2_folder", st["image_folder"]]
     if (desc.identity_blocks and st.get("FAMILY_FAST_ID")
             and not (slider_on(desc, st) or edit_on(desc, st) or ft_on(desc, st))):
         cmd += ["--train_blocks", ",".join(desc.identity_blocks)]
@@ -1511,7 +1526,7 @@ def _preview_flags(desc, st, plan, cmd):
             cfg = desc.preview_cfg
         out += ["--sample_cfg_scale", str(cfg)]
         neg = str(sm.get("negative") or "").strip()
-        if neg and cfg > 1.0:
+        if neg and (cfg > 1.0 or "pair" in (st.get("krea2_lab") or ())):
             out += ["--sample_negative", neg]
         try:
             out += ["--sample_seed", str(int(str(sm.get("seed")).strip()))]
@@ -2129,6 +2144,9 @@ def start_problems(desc, inputs):
     from fizgig.families import checks
     v = inputs
     out = checks.learning_rate(v)
+    if (desc.key == "krea2" and v.get("FAMILY_TRAIN_AREA") == "Custom" and not area_blocks(desc, v)
+            and not (slider_on(desc, v) or ft_on(desc, v))):
+        out.append("Select at least one custom Krea 2 block or choose Full Model.")
     out += checks.network(v, lokr="lokr" in desc.network_types and str(v.get("NETWORK_TYPE", "")).startswith("LoKR"))
     out += checks.numbers(v)
     sm = v.get("samples") or {}

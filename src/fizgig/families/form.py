@@ -365,6 +365,7 @@ def form(desc):
     if desc.train_areas:
         names = [a[0] for a in desc.train_areas]
         params.append(_row("TARGET_LAYERS", "Model Area to Train", "choice",
+                           "Compare Krea 2 block groups or choose individual blocks with Custom." if desc.key == "krea2" else
                            "Which blocks train. Style also limits training to the late, clean timesteps. Custom picks "
                            "the blocks yourself.", names + ["Custom"],
                            names[0], timesteps={a[0]: [str(int(a[2][0] * 1000)), str(int(a[2][1] * 1000))]
@@ -452,6 +453,19 @@ def form(desc):
                  "for a new caption written from the picture on the first try as well."),
             _row("CAPTION_TRIGGER_WORD", "Trigger word", hint="Used by Auto-recaption (below): it adds this word at the "
                  "end of a new caption. The training folder's word, the same as the Captions tab's."),
+        ]
+    if desc.key == "krea2":
+        params += [
+            _row("KREA2_PROFILE", "Krea 2 • Performance profile", "check",
+                 "Record training speed and VRAM each epoch. On RTX 5090, skip padding during caption transfers.", default=False),
+            _row("KREA2_SCORE", "Krea 2 • Recommend an identity checkpoint", "check",
+                 "Use fixed-seed Samples with one visible face. Scores saved epochs with AdaFace and OpenCLIP on CPU. "
+                 "First use downloads CLIP (~605 MB) and missing face models. See Krea 2 Lab for results.", default=False),
+            _row("KREA2_STOP", "Krea 2 • Stop on sustained decline", "check",
+                 "Requires identity scoring. End after three comparable declines from the best, from epoch 6. "
+                 "Keeps the best numbered checkpoint and saves the current state normally.", default=False),
+            _row("KREA2_PAIR", "Krea 2 • Compare RAW and Turbo", "check",
+                 "Also render the first Turbo sample with RAW at 28 steps, CFG 4.5. Adds time at each saved preview.", default=False),
         ]
     if desc.training_maps:
         params.append(_row("TRAINING_MAPS", "Training maps (watch what your LoRA is learning)",
@@ -1324,6 +1338,8 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
     (auto-recaption needs it); speed_file: the preview Turbo LoRA is set and on disk; checkpoint_file: the preview
     checkpoint (Klein's Distilled) is."""
     hidden, disabled, notes, force, actions = set(), set(), {}, {}, {}
+    if desc.key == "krea2" and _kind(desc, values) != "standard":
+        hidden.update(("KREA2_PROFILE", "KREA2_SCORE", "KREA2_STOP", "KREA2_PAIR"))
     disabled_choices = {}                         # {key: {choice: why}}: single choices greyed in a row of pills
     poll = False                                  # something is under way (a download): the page asks again soon
     ck_turbo = False                              # previews on a preview checkpoint that takes the Turbo LoRA
@@ -1927,6 +1943,8 @@ def inputs(desc, values, *, models, python, repo_dir, image_folder, cache_root, 
         blocks_swap=s("BLOCKS_SWAP"), enable_cache=b("ENABLE_CACHE"), resuming=bool(s("RESUME_TRAINING")),
         block_swap_ring_size=s("SWAP_RING_SIZE") if desc.swap_ring_size else "2 (default)",
         native_gqa=b("NATIVE_GQA"),
+        krea2_lab=[k.lower() for k in ("PROFILE", "SCORE", "STOP", "PAIR") if b("KREA2_" + k)]
+                  if desc.key == "krea2" and kind == "standard" else [],
         send_only_swap=bool(send_only_swap),
         loss_watch={"detect": b("KREA2_LOSS_WATCH") and desc.loss_watch,
                     "per_image_lr": b("KREA2_PER_IMAGE_LR") and desc.loss_watch,
