@@ -222,3 +222,17 @@ def test_missing_recipe_cannot_leave_a_stale_pick(tmp_path):
                           calibrated={"turbo": {"epoch": 3}}, checks=[{"epoch": 4}])
     tracker._rank()
     assert not tracker.report["modes"] and not tracker.report["health"] and not tracker.report["calibrated"]
+
+
+def test_timer_averages_bursts_and_ignores_resumed_frames(monkeypatch):
+    from fizgig.scripts import profile_run
+    ticks = iter([0., .1, 5., 5.1, 10., 10.1, 15., 15.01, 30.])
+    monkeypatch.setattr(profile_run, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    timer = profile_run._RenderTimer()
+    for i in range(1, 7):
+        assert "about" not in timer.message(i, 31, "Testing")
+    assert "about 1m 0s" in timer.message(7, 31, "Testing")
+    assert "about" not in timer.message(8, 31, "Resumed | Testing")
+    assert "about" not in timer.message(9, 31, "Testing")
+    assert "about" not in timer.message(21, 31, "Testing")
+    assert "about" not in timer.message(31, 31, "Vision check")

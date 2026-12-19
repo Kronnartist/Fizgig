@@ -8,6 +8,7 @@ plan (the engine's load arguments, fizgig.web.studio.plan's), settings (Samples-
 profiles_dir}. Progress leaves as "@@P {json}" lines, the end as "@@DONE {json}" (report, sidecar, summary lines)
 or "@@FAIL {json}".
 """
+from collections import deque
 import json
 import logging
 import os
@@ -22,6 +23,27 @@ import torch
 def out(tag, **d):
     sys.stdout.write(f"@@{tag} " + json.dumps(d, default=str) + "\n")
     sys.stdout.flush()
+
+
+class _RenderTimer:
+    """Sample across the GPU/CPU pipeline. Adjacent callbacks can arrive almost together."""
+    def __init__(self):
+        self.samples = deque(maxlen=13)
+
+    def message(self, done, total, stage):
+        text = f"{stage} | {done}/{total}"
+        if stage.startswith("Resumed |"):
+            self.samples.clear()
+        elif done < total:
+            if self.samples and done != self.samples[-1][0] + 1:
+                self.samples.clear()
+            self.samples.append((done, time.monotonic()))
+            # Six intervals cover a full Ultimate screen and several Quick or Deep groups.
+            if len(self.samples) >= 7:
+                mean_time = (self.samples[-1][1] - self.samples[0][1]) / (len(self.samples) - 1)
+                eta = round(mean_time * (total - done))
+                text += f" | about {eta // 60}m {eta % 60}s of rendering left"
+        return text
 
 
 def _auto_swap():
@@ -100,22 +122,10 @@ def main(job_path):
                 raise ValueError("Choose a Krea 2 LoRA. Model EQ files use a different strength scale.")
             if mode == "auto":
                 from fizgig.krea2.auto_profile import optimize
-                t0 = time.monotonic()
-                fresh = 0
+                timer = _RenderTimer()
 
                 def auto_progress(done, total, stage):
-                    nonlocal t0, fresh
-                    message = f"{stage} | {done}/{total}"
-                    if stage.startswith("Resumed |"):
-                        t0 = time.monotonic()
-                        fresh = 0
-                    elif done < total:
-                        fresh += 1
-                        if fresh == 1:
-                            t0 = time.monotonic()
-                        else:
-                            eta = (time.monotonic() - t0) * (total - done) / (fresh - 1)
-                            message += f" | about {int(eta // 60)}m {int(eta % 60)}s of rendering left"
+                    message = timer.message(done, total, stage)
                     live.update(message, done, total)
                     out("P", done=done, total=total, text=message)
 
