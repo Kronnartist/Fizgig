@@ -269,7 +269,7 @@ CONCEPT_COUNTS = ("2 subjects", "3 subjects", "4 subjects")
 # doesn't start with the last run's other subjects, Isolation and regularisation folder (Peter, 4 Dec 2026: a run
 # trained two old subject folders and a regularisation set nobody could see on the closed cards). Subject 1's
 # trigger word and class stay: they describe the training folder. web/static/app.js holds the same list.
-FOLDER_KEYS = ("FAMILY_SUBJECTS", "FAMILY_MULTICONCEPT", "FAMILY_CONCEPT_COUNT", "FAMILY_CONCEPT_DIR",
+FOLDER_KEYS = ("KREA2_AUTO_REFS", "FAMILY_SUBJECTS", "FAMILY_MULTICONCEPT", "FAMILY_CONCEPT_COUNT", "FAMILY_CONCEPT_DIR",
                 "FAMILY_CONCEPT_DIR3", "FAMILY_CONCEPT_DIR4", "FAMILY_CONCEPT_BALANCE", "FAMILY_SUBJECT_KIND2",
                 "FAMILY_SUBJECT_KIND3", "FAMILY_SUBJECT_KIND4", "FAMILY_DOP_TRIGGER2", "FAMILY_DOP_CLASS2",
                 "FAMILY_DOP_TRIGGER3", "FAMILY_DOP_CLASS3", "FAMILY_DOP_TRIGGER4", "FAMILY_DOP_CLASS4",
@@ -1019,7 +1019,7 @@ def turbo_ticked_off(desc, values):
 
 NOT_IN_PRESETS = ("FAMILY_TURBO_STRENGTH", "FAMILY_TURBO_ON", "FAMILY_PREVIEW_SMALL", "FAMILY_TURBO_STEPS", "FAMILY_TURBO_PACE", "CACHE_SAMPLE_MODEL",
                   "FAMILY_PREVIEW_LOOK",
-                  "RESUME_TRAINING", "CAPTION_TRIGGER_WORD",     # the trigger word is the training folder's
+                  "RESUME_TRAINING", "KREA2_AUTO_REFS", "CAPTION_TRIGGER_WORD",     # the trigger word is the training folder's
                   "LORA_NAME")           # the name is the run's own (the training folder's unless typed): a preset
 #                                          saved from one run gave the next run that run's name (#455)
 # boxes a preset can't put an unknown value in (the desktop's _STRICT_COMBO_KEYS): the current choice stays
@@ -1077,6 +1077,8 @@ def apply_preset(desc, values, preset, whole=False):
             p.setdefault("MAX_TIMESTEP", ts[1])
     model_keys = {o.key for o in desc.options if o.tab == "model"}
     out = {**values, **{k: v for k, v in p.items() if k not in model_keys}}
+    if not whole:
+        out.pop("KREA2_AUTO_REFS", None)  # a preset replaces the automatic setup for this draft
     labels = dict(kinds(desc))
     if any(k in p for k in ("FAMILY_EDIT", "FAMILY_SLIDER", "FAMILY_FT")):
         kind = ("finetune" if p.get("FAMILY_FT") else "slider" if p.get("FAMILY_SLIDER") else

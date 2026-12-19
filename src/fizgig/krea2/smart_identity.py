@@ -94,7 +94,9 @@ def recommend(review, scan, captions, values, trigger):
         warn(f"One {key} group covers {dominant[key]}/{n} eligible shots. Add varied examples or test variation.")
     native = median([r["mp"] for r in eligible]) if eligible else 0
     small = sum(r["tags"][0] == "distant" for r in eligible)
-    summary = dict(total=total, eligible=n, native=round(native, 2), distant=small,
+    mask_ready = (scan.get("masked") == total and not scan.get("mask_issues")
+                  and not any("mask" in flag.lower() for flag in quality))
+    summary = dict(total=total, eligible=n, native=round(native, 2), distant=small, mask_ready=mask_ready,
                    angles=review["advice"]["angles"], references=review["advice"]["suggested"],
                    warnings=warnings, dominant=dominant, changes=[], patch={}, reasons=[],
                    priority=[r["name"] for r in eligible[:5]])

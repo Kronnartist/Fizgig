@@ -43,6 +43,209 @@ function k2Reveal(node) {
   setTimeout(() => target.classList.remove("k2-located"), 2300);
 }
 
+// One-click setup is a draft operation. Stage the complete proposal off the form, including the
+// ordinary preset, the folder-specific recipe and the exact training plan, before changing anything.
+const k2AutoLabel = "Smart Identity 5090";
+const k2AutoLines = text => String(text || "").split(/\r?\n/).filter(s => s.trim() && !s.trim().startsWith("#"));
+
+function k2AutoSchedule(review) {
+  // Make the last epoch a scored checkpoint. Limit the number of preview rounds, not the
+  // number of saved checkpoints. The step estimate is for batch one without repeats.
+  const {total, eligible} = review;
+  const limited = eligible < 16 || eligible < total * .55 ||
+    ["front", "image left", "image right"].filter(k => !review.angles[k]).length >= 2;
+  const passes = limited ? 20 : 45;
+  const maxEpochs = Math.max(1, Math.floor(Math.min(1920, eligible * passes) / total));
+  const every = Math.max(1, Math.ceil(maxEpochs / 9));
+  const epochs = Math.floor(maxEpochs / every) * every;
+  return {epochs, every, steps: epochs * total};
+}
+
+function k2AutoGuard() {
+  if (S.family !== "krea2" || ctxKind() !== "draft" || jobAlive())
+    return "Use your new training setup after the active or paused job finishes.";
+  const v = S.values;
+  if (v.RESUME_TRAINING || v.__continue || v.FAMILY_FT_CONTINUE)
+    return "This setup is for a new LoRA. Clear the resume selection first.";
+  if (v.FAMILY_MULTICONCEPT || v.FAMILY_MULTI_PERSON || v.FAMILY_REG_ON || v.TRAIN_SUBFOLDERS ||
+      v.CONTEXT_LORA_PATH || (v.FAMILY_KIND && v.FAMILY_KIND !== "Standard LoRA"))
+    return "Choose a single person in one folder using a standard LoRA without a context LoRA or regularisation.";
+  if (!S.imageFolder) return "Choose a training folder on Start first.";
+  const word = String(v.CAPTION_TRIGGER_WORD || "").trim().replace(/,+$/, "");
+  if (!word || word.toLowerCase() === "trigger_word" || /[\r\n|]/.test(word))
+    return "Set the folder’s trigger word in Captions first.";
+  return "";
+}
+
+async function k2AutoProposal(body) {
+  const preset = S.fam.form.presets.find(p => p.name.startsWith("✨ Krea 2 " + k2AutoLabel + " ("));
+  if (!preset) throw new Error("Smart Identity 5090 is unavailable. Update Fizgig and reopen Training.");
+  const {values} = await api("/api/preset", {...body, name: preset.name});
+  // Request the Lab's fixed views for this subject, even when an earlier experiment had its own pins.
+  values.KREA2_IDENTITY_PROMPTS = "";
+  values.TRAINING_BLOCKS = {};
+  const staged = {...body, values};
+  const review = await api("/api/krea2/smart", staged);
+  if (!review.reasons?.length || !review.eligible || !review.total)
+    throw new Error(review.warnings?.at(-1)?.text || "Check the dataset and trigger word.");
+  // Older running servers have the original review endpoint until the next app restart.
+  let masks = review.mask_ready;
+  if (masks === undefined) {
+    const scan = await api("/api/krea2/dataset", staged);
+    if (scan.total !== review.total) throw new Error("The folder changed during analysis. Run setup again.");
+    masks = scan.masked === scan.total && !review.warnings.some(w => /mask weak|mask size|unreadable mask|review masks/i.test(w.text));
+  }
+  const schedule = k2AutoSchedule(review);
+  const pins = review.patch.KREA2_IDENTITY_PROMPTS;
+  if (!k2AutoLines(pins).length) throw new Error("No identity views were available. Run the Lab’s dataset check.");
+
+  Object.assign(values, review.patch, {
+    // Full Model alone selects the block range. Clear the separate module filter as well.
+    TARGET_LAYERS: "Full Model", TRAINING_BLOCKS: {}, KREA2_ATTENTION_ONLY: false,
+    KREA2_AUTO_RECAPTION: false, KREA2_OVERNIGHT: false, KREA2_STOP: false,
+    KREA2_PAIR: false, KREA2_IDENTITY_FIRST: true, KREA2_IDENTITY_PROMPTS: pins,
+    KREA2_SMART: true, KREA2_SCORE: true, KREA2_CALIBRATE: true, KREA2_VALIDATION: "Turbo only",
+    MASKED_TRAINING: masks, MASK_PRIOR: "Off", MASK_FLOOR: "0.1 (recommended)", BACKGROUND_KEPT: "Auto",
+    FACE_BOOST: !masks && review.distant >= .45 * review.eligible && Number(review.native) >= .65,
+    FACE_BOOST_AREA: "Face only", STAGE_MP: "Off", ENABLE_BUCKET: true, BUCKET_NO_UPSCALE: true,
+    CAPTION_DROPOUT: "Off", MAX_TRAIN_EPOCHS: String(schedule.epochs), SAVE_EVERY_N_EPOCHS: "1",
+    SAVE_LATER: false, SAVE_STATE: true, SAVE_STATE_ON_TRAIN_END: true, KEEP_LAST_N_STATES: "2",
+    SAMPLE_ENABLED: true, SAMPLE_AT_FIRST: false, SAMPLE_EVERY_N_EPOCHS: String(schedule.every),
+    SAMPLE_LATER: false, SAMPLE_CHECKPOINT: false, FAMILY_PREVIEW_LOOK: false,
+    SAMPLE_WIDTH: "768", SAMPLE_HEIGHT: "768", SAMPLE_STEPS: "10", SAMPLE_CFG_SCALE: "1",
+    FAMILY_TURBO_ON: true, FAMILY_TURBO_STRENGTH: "1.0", SAMPLE_SEED: "1234",
+    LORA_NAME: String(values.LORA_NAME || "").trim() || folderBase(body.image_folder) + "_krea2",
+    __preset: ""
+  });
+  if (review.references?.length === 3)
+    values.KREA2_AUTO_REFS = {folder:body.image_folder, names:review.references};
+  // The recipe is adaptive. Do not present it as a stock preset. Check the actual command, including
+  // model paths, optional Turbo weights and name collisions, just as the regular Check button does.
+  let plan = await api("/api/plan", staged);
+  if (plan.problems?.some(p => p.startsWith("A run named "))) {
+    const query = new URLSearchParams({name:values.LORA_NAME, dir:values.LORA_OUTPUT_DIR || ""});
+    values.LORA_NAME = (await api("/api/runs/next_name?" + query)).name;
+    plan = await api("/api/plan", staged);
+  }
+  if (plan.problems?.length) throw new Error(plan.problems.join(" "));
+  const cmd = plan.stages?.at(-1)?.cmd;
+  if (!cmd?.includes("--krea2_lab") || cmd.includes("--krea2_attention_only") || cmd.includes("--train_blocks"))
+    throw new Error("The plan did not select all Krea 2 LoRA layers. Check the model and training mode.");
+  const referencesApplied = cmd.includes("--krea2_reference_names");
+  return {values, review, schedule, referencesApplied, warnings:plan.warnings || []};
+}
+
+function k2AutoStatus() {
+  const layers = $("k2AutoLayers");
+  if (!layers) return;
+  const v = S.values, attention = !!v.KREA2_ATTENTION_ONLY;
+  const conflict = attention && String(v.__preset || "").includes(k2AutoLabel);
+  layers.textContent = (conflict ? "Preset changed · " : "") + (attention ? "Attention only ON"
+    : (v.TARGET_LAYERS || "Full Model") + " · Attention only OFF");
+  layers.classList.toggle("caution", attention);
+  const last = S.k2Auto;
+  const shown = $("k2AutoSummary");
+  if (!last || last.folder !== S.imageFolder || v !== last.values) {
+    shown.hidden = true;
+    return;
+  }
+  shown.hidden = false;
+  const changed = last.snapshot !== JSON.stringify(runBody());
+  $("k2AutoUndo").disabled = changed || ctxKind() !== "draft" || jobAlive();
+  $("k2AutoChanged").hidden = !changed;
+}
+
+function k2AutoCard() {
+  const note = el("div", {class:"field-hint", role:"status", "aria-live":"polite"});
+  const setup = el("button", {id:"k2AutoSetup", type:"button", class:"btn btn-primary", text:"Set up for best identity"});
+  const undo = el("button", {id:"k2AutoUndo", type:"button", class:"btn btn-sm", text:"Undo setup"});
+  const result = el("div", {id:"k2AutoSummary", hidden:true});
+  const details = el("div");
+  result.append(el("div", {class:"k2-auto-head"}, el("strong", {text:"Applied to your draft"}), undo),
+    el("div", {id:"k2AutoChanged", class:"caution", hidden:true,
+      text:"Settings changed after setup. Run it again to recalculate."}), details);
+  const card = el("section", {class:"section-card k2-auto", "aria-label":"Automatic Krea 2 setup"},
+    el("div", {class:"k2-auto-head"}, setup, el("strong", {id:"k2AutoLayers"})),
+    el("div", {class:"field-hint", text:"One person · Krea 2 · RTX 5090. Analyse photos and apply a full-model LoRA setup. Training starts separately."}),
+    note, result);
+  const message = (text, error=false) => {
+    note.textContent = text;
+    note.classList.toggle("caution", error);
+  };
+  const render = run => {
+    const {review:r, schedule:s, values:v, warnings} = run;
+    const fixed = k2AutoLines(v.KREA2_IDENTITY_PROMPTS).length;
+    const creative = k2AutoLines(v.SAMPLE_PROMPT).length;
+    const items = [
+      ["Training", v.LORA_NAME + " · " + s.epochs + " epochs · ~" + s.steps + " steps"],
+      ["LoRA", "Rank " + v.NETWORK_DIM + " · alpha " + v.NETWORK_ALPHA + " · Muon " + v.LEARNING_RATE + " · fixed LR"],
+      ["Photos", r.eligible + "/" + r.total + " suggested · " + v.DATASET_MEGAPIXELS + " MP cap · " +
+        (v.MASKED_TRAINING ? "masks on" : v.FACE_BOOST ? "face boost" : "standard weighting")],
+      ["Previews", fixed + " scored + " + creative + " creative every " + s.every + (s.every === 1 ? " epoch" : " epochs") + " · 768 px"],
+      ["Selection", "Save every epoch · calibrate up to 3 checkpoints for likeness and prompt fit"]
+    ];
+    const list = el("dl", {}, items.flatMap(([title,value]) => [el("dt",{text:title}),el("dd",{text:value})]));
+    const labels = new Map(S.fam.form.sections.flatMap(sec => sec.rows).filter(Boolean).map(row => [row.key,row.label]));
+    const changed = Object.keys(v).filter(k => !k.startsWith("__") && JSON.stringify(v[k]) !== JSON.stringify(run.before[k]));
+    const show = x => typeof x === "boolean" ? (x ? "On" : "Off") : typeof x === "object" ? JSON.stringify(x) : String(x ?? "") || "—";
+    const diff = el("details", {}, el("summary", {text:"Review " + changed.length + " changes"}),
+      changed.map(k => el("p",{text:(labels.get(k) || k) + " · " + show(run.before[k]) + " → " + show(v[k])})));
+    const issues = [...r.warnings.map(w => w.text), ...warnings.map(w => w.message || w.text || String(w))];
+    details.replaceChildren(list, diff);
+    if (issues.length) details.append(el("details", {}, el("summary", {text:issues.length + " checks to review"}),
+      issues.map(text => el("p",{text}))));
+    if (r.references?.length) details.append(el("div", {class:"field-hint",
+      text:(run.referencesApplied ? "Lab references for this run" : "Suggested reference photos") + " · " + r.references.join(", ")}));
+    if (!run.referencesApplied && v.KREA2_AUTO_REFS)
+      details.append(el("div", {class:"caution", text:"Restart Fizgig to use the automatic Lab references. This server still uses the gallery selection."}));
+  };
+  // Redraw the form controls, including prompt editors and block pickers. Keep the user's current
+  // folder, trigger, model paths and creative prompts. Never send a live sample update or a start.
+  const apply = async values => {
+    S.values = values;
+    S.presetBack = "";
+    renderSections("samples", $("samplesForm"));
+    renderSections("training", $("trainingForm"));
+    await Promise.all([renderPresets(), refreshState()]);
+    if (S.values === values && ctxKind() === "draft") saveState();
+  };
+  setup.onclick = async () => {
+    const reason = k2AutoGuard();
+    if (reason) return message(reason, true);
+    const snapshot = JSON.stringify(runBody());
+    const body = JSON.parse(snapshot);
+    setup.disabled = undo.disabled = true;
+    message("Checking faces, angles, masks and captions on CPU…");
+    try {
+      const proposal = await k2AutoProposal(body);
+      if (!card.isConnected) return;
+      if (snapshot !== JSON.stringify(runBody()) || k2AutoGuard())
+        throw new Error("The draft or run changed during analysis. Your settings were kept. Run setup again.");
+      S.k2Auto = {...proposal, before:body.values, folder:body.image_folder};
+      await apply(proposal.values);
+      if (S.k2Auto?.values === S.values) {
+        S.k2Auto.snapshot = JSON.stringify(runBody());
+        k2AutoStatus();
+      }
+    } catch (e) {
+      if (card.isConnected) message(e.message, true);
+      else if (S.family === "krea2") showProblems([e.message]);
+    } finally {
+      setup.disabled = false;
+      k2AutoStatus();
+    }
+  };
+  undo.onclick = async () => {
+    const last = S.k2Auto;
+    if (!last || last.snapshot !== JSON.stringify(runBody()) || jobAlive() || ctxKind() !== "draft") return;
+    S.k2Auto = null;
+    try { await apply(last.before); }
+    catch (e) { showProblems([e.message]); }
+  };
+  if (S.k2Auto?.values === S.values) render(S.k2Auto);
+  return card;
+}
+
 function k2Guide() {
   const start = $("k2Start");
   if (start) start.onclick = () => {
@@ -57,7 +260,8 @@ function k2Guide() {
   const text = (title, message) => el("div", {class: "k2-copy"}, el("strong", {text: title}), el("p", {text: message}));
   const topics = [
     ["Photos", () => [
-      text("Start a new identity", "Select Smart Identity 5090 for a fresh single-person LoRA. Analyse the folder and review the suggested settings and reference pictures. The scan leaves your data untouched."),
+      text("Start a new identity", "Use Set up for best identity to analyse one person’s folder, apply settings and check the plan. For a proposal you can inspect first, use Analyse for Smart Identity."),
+      call("Show automatic setup", () => k2Reveal($("k2AutoSetup"))),
       call("Show Smart Identity", () => k2Reveal($("k2Smart"))),
       text("Check your dataset", "Run the quick check to find missing captions, repeated text, low-resolution images and possible duplicates."),
       text("Balance your selection", "Review one person’s photos at a time. The Lab suggests a mix of angles, expressions and framing. Check the face and quality warnings, then copy your picks with captions and masks to a new folder. Your originals stay untouched."),
@@ -636,7 +840,7 @@ function krea2Lab() {
         })));
     });
   }
-  body.append(hint("For a person, choose Smart Identity 5090 and analyse the folder before starting. Enable scoring or RAW comparison in the training settings below. " +
+  body.append(hint("For a person, use Set up for best identity above or review the Smart Identity recommendations here. " +
     "Use a fixed seed and a sample showing the face in a new pose or setting."),
     line(button("Analyse for Smart Identity", smart, "k2Smart"), button("Check dataset", inspect, "k2Inspect"), button("Review and balance photos", review), button("Refresh results", results, "k2Results"),
       button("Open Auto Profiler", () => showTab("profiler"), "k2AutoProfile")),

@@ -87,7 +87,7 @@ def inspect_dataset(folder, values, trigger):
     repeated = sum(n - 1 for n in captions.values())
     if repeated:
         rows.append(dict(count=repeated, note="Repeated caption text. Describe what varies between images.", examples=[]))
-    return {"total": len(files), "masked": masked, "ratios": ratios, "issues": rows}
+    return {"total": len(files), "masked": masked, "mask_issues": len(issues["mask"]), "ratios": ratios, "issues": rows}
 
 
 def export_subset(folder, names, ext, root):

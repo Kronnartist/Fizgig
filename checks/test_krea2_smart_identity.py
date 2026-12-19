@@ -1,10 +1,13 @@
 """Smart training advice never writes to the dataset or modifies a live job."""
+import json
+
 from PIL import Image
 import pytest
 
 from fizgig.families import form, launch
 from fizgig.families.registry import get
 from fizgig.krea2 import coach, intelligence, smart_identity as smart
+from fizgig.krea2.lab import checked_references
 
 
 def recipe(n, trigger="alpha", values=None):
@@ -34,6 +37,27 @@ def test_constraints():
     assert r["dominant"]["expression"] == 20 and len(v) == 3
 
 
+def test_automatic_references_are_local_and_unique(tmp_path):
+    names = ["one.jpg", "two with space.png", "three.webp"]
+    for filename in names + ["one-masklabel.png", "captions.txt"]:
+        (tmp_path / filename).touch()
+    assert checked_references(tmp_path, names) == names
+    for other in ("../elsewhere.png", "missing.png", "one.jpg", "one-masklabel.png", "captions.txt", None):
+        with pytest.raises(ValueError):
+            checked_references(tmp_path, names[:2] + [other])
+
+
+@pytest.mark.parametrize("masked,issues,flags,expected", [
+    (3, 0, [], True), (2, 0, [], False), (3, 1, [], False), (3, 0, ["Mask weak over face"], False)])
+def test_automatic_mask_coverage(masked, issues, flags, expected):
+    rows = [dict(name=str(i), rank=i+1, flags=flags, mp=1, tags=["close","front","smile","neutral"])
+            for i in range(3)]
+    result = smart.recommend(dict(rows=rows, advice=dict(missing=[], angles={}, suggested=[])),
+                             dict(total=3, masked=masked, mask_issues=issues, issues=[]),
+                             dict(frequent=[]), {}, "alpha")
+    assert result["mask_ready"] is expected
+
+
 @pytest.mark.parametrize("n", [9, 32])
 def test_real_launch(tmp_path, n):
     desc = get("krea2")
@@ -52,12 +76,23 @@ def test_real_launch(tmp_path, n):
                 SAMPLE_PROMPT="a photo", CAPTION_TRIGGER_WORD="alpha")
     values = form.apply_preset(desc, {**form.DEFAULTS, **base}, preset)
     values.update(recipe(n, values=values)["patch"])
+    refs = ["a.png", "angle 2.png", "angle 3.png"]
+    for name in refs[1:]:
+        Image.new("RGB", (256, 256)).save(folder / name)
+        (folder / name).with_suffix(".txt").write_text("alpha, a different view")
+    values["KREA2_AUTO_REFS"] = dict(folder=str(folder), names=refs)
+    assert "KREA2_AUTO_REFS" not in form.to_preset(desc, values)
+    assert "KREA2_AUTO_REFS" not in form.apply_preset(desc, values, preset)
     assert str(values["OPTIMIZER_TYPE"]).lower() == "muon"
     inputs = form.inputs(desc, values, models=models, python="python", repo_dir=".", image_folder=str(folder),
                          cache_root=str(tmp_path / "c"), samples_dir=str(tmp_path / "s"))
     plan = launch.plan(desc, inputs)
     assert not plan.problems
     cmd = plan.stages[-1].cmd
+    assert "--krea2_attention_only" not in cmd and "--train_blocks" not in cmd
+    assert json.loads(cmd[cmd.index("--krea2_reference_names")+1]) == refs
+    other = launch.plan(desc, {**inputs, "KREA2_AUTO_REFS": dict(folder="different", names=refs)})
+    assert "--krea2_reference_names" not in other.stages[-1].cmd
     assert "--native_gqa" in cmd and ("--face_weight" in cmd) == (n >= 16)
     assert int(cmd[cmd.index("--network_dim")+1]) == (16 if n < 16 else 32)
     assert values["KREA2_CALIBRATE"] and values["KREA2_SCORE"] and not values["KREA2_STOP"]

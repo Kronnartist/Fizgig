@@ -2,6 +2,14 @@
 
 Use **Training → Krea 2 → Krea 2 Lab** in the app window or browser. For an existing checkout of this fork, run the normal updater to install the new OpenCLIP dependency. The scoring models run locally. Follow the model usage terms in [Face backends](FACE_BACKENDS.md) when choosing whether to enable identity scoring.
 
+## One-click setup for a new person LoRA
+
+Choose the photo folder on **Start**, set its trigger in **Captions**, then open **Training → Krea 2 → Set up for best identity**. This runs local photo analysis and checks the proposed training command before applying the settings to your draft. Use **Undo setup** before editing to restore the prior draft. **Start training** remains a separate action.
+
+The RTX 5090 setup uses a full-model LoRA with Attention Only off, Muon, a fixed learning rate, automatic precision and no image upscaling. It adapts rank, resolution, weighting and epoch count to the folder. All photos remain in training. It chooses three Lab references for the run and leaves your saved gallery selection alone. Look through the warnings for weak photos, masks, missing captions and repeated poses.
+
+The schedule targets up to 1,920 updates at batch one, with at least one epoch. Smaller or less varied datasets get fewer passes. Every epoch is saved. Up to nine scheduled 768 px Turbo preview rounds include three fixed identity views plus your existing creative prompts. The final calibration compares up to three scored checkpoints. Automatic caption rewriting and overnight profiling stay off. This is a starting recommendation. Compare saved previews to judge the result.
+
 ## Smart Identity 5090 for a fresh dataset
 
 1. Choose a photo folder, a distinct trigger and a new output name on **Start**. Select **Krea 2 Smart Identity 5090 (analyse in Lab)** on Training. This preset is for a fresh, single-person Muon LoRA.

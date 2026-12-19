@@ -42,6 +42,7 @@ active; delete a stale <LORA_OUTPUT_DIR>/.pause_requested (the trainer would sto
 .sample_override.json (it changes the previews); warn when the output drive is nearly full, or when a resume is
 already at Max Train Epochs.
 """
+import json
 import os
 import re
 from dataclasses import dataclass, field
@@ -1393,6 +1394,14 @@ def train_command(desc, inputs, plan):
                                   ("--speed_lora_strength" in cmd and cmd[cmd.index("--speed_lora_strength") + 1] == "0")):
                 plan.problems.append("RAW comparison needs the Krea 2 Turbo LoRA enabled in Samples and Preferences.")
         cmd += ["--krea2_lab", ",".join(lab), "--krea2_folder", st["image_folder"]]
+        refs = st.get("KREA2_AUTO_REFS")
+        if "smart" in lab and isinstance(refs, dict) and refs.get("folder") == st["image_folder"]:
+            from fizgig.krea2.lab import checked_references
+            try:
+                names = checked_references(st["image_folder"], refs.get("names"))
+                cmd += ["--krea2_reference_names", json.dumps(names, ensure_ascii=True)]
+            except (ValueError, OSError) as exc:
+                plan.problems.append(str(exc))
         if "score" in lab and st.get("krea2_identity_first"):
             cmd.append("--krea2_identity_first")
         if "pair" in lab and st.get("krea2_raw_every") is not None:

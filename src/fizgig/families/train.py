@@ -1217,7 +1217,8 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                  background_kept="1", face_weight=1.0, face_area="face", face_cycle="1:0", face_until="0:0",
                  caption_dropout=0.0, stage_dataset_config=None, stage_until=0.3, stage_blend=0.1,
                  batch_size_auto=False, send_only_swap=False, krea2_lab="", krea2_folder="",
-                 krea2_raw_every=None, krea2_identity_count=0, krea2_identity_first=False, krea2_attention_only=False):
+                 krea2_raw_every=None, krea2_identity_count=0, krea2_identity_first=False, krea2_attention_only=False,
+                 krea2_reference_names=None):
     desc = get_family(family)
     if desc is None or not desc.training_ready:
         raise RuntimeError(f"unknown or untrainable family {family!r}")
@@ -2442,7 +2443,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                 "rank": network_dim, "lr": learning_rate, "attention_only": krea2_attention_only, "epochs": max_train_epochs,
                 "blocks": sorted(train_blocks or []), "seed": seed,
                 "pinned": krea2_identity_count,
-            }, raw_every=krea2_raw_every, identity_first=krea2_identity_first,
+            }, raw_every=krea2_raw_every, identity_first=krea2_identity_first, references=krea2_reference_names,
                 trigger=str(metadata_trigger_phrase or trigger_word or dop_trigger or "").strip(" ,"))
         except (OSError, ValueError, KeyError, TypeError) as exc:
             logger.warning("[Krea 2 Lab] monitor unavailable, training continues: %s", exc)
@@ -3763,6 +3764,7 @@ def setup_parser():
                         "Omit for full paired validation and calibration.")
     p.add_argument("--krea2_lab", default="", help="Krea 2 only: comma-separated profile,score,stop,pair,calibrate,smart")
     p.add_argument("--krea2_folder", default="", help="Krea 2 reference photos for identity scoring")
+    p.add_argument("--krea2_reference_names", type=json.loads, help="Three dataset filenames for this run's Lab scoring")
     p.add_argument("--training_maps", action="store_true",
                    help="training maps: where a few fixed pictures are still wrong and where the LoRA acts, each epoch")
     p.add_argument("--training_maps_images", type=int, default=3, help="how many pictures the training maps follow")
@@ -4022,6 +4024,7 @@ def main():
         slider_guidance=a.slider_guidance, slider_anchors=a.slider_anchors or (),
         slider_anchor_weight=a.slider_anchor_weight, slider_bank=a.slider_bank, slider_bank_res=a.slider_bank_res,
         krea2_lab=a.krea2_lab, krea2_folder=a.krea2_folder, krea2_raw_every=a.krea2_raw_every,
+        krea2_reference_names=a.krea2_reference_names,
         krea2_attention_only=a.krea2_attention_only, krea2_identity_count=a.krea2_identity_count, krea2_identity_first=a.krea2_identity_first,
         train_blocks=[b.strip() for b in a.train_blocks.split(",") if b.strip()] or None,
         metadata_title=a.metadata_title, metadata_author=a.metadata_author,

@@ -26,6 +26,17 @@ def pictures(folder):
                   key=lambda p: p.name.casefold())
 
 
+def checked_references(folder, names):
+    """Only accept three distinct top-level dataset photos. Never resolve paths from a form."""
+    if (not isinstance(names, list) or len(names) != 3 or not all(isinstance(n, str) for n in names)
+            or len(set(names)) != 3):
+        raise ValueError("Choose three different Krea 2 reference photos.")
+    available = {p.name for p in pictures(folder) if not p.is_symlink()}
+    if not available.issuperset(names):
+        raise ValueError("Reference photos changed. Run Set up for best identity again.")
+    return names
+
+
 def verdict(rows, identity_first=False):
     """Compare only complete evaluations of the current prompt set. Failures break the stop streak."""
     if not rows or "balance" not in rows[-1]:
@@ -68,11 +79,11 @@ class Clip:
 
 class Scorer(Clip):
     """AdaFace ViT and OpenCLIP stay on CPU, outside the denoiser. No dataset images are uploaded."""
-    def __init__(self, folder):
+    def __init__(self, folder, references=None):
         from fizgig.face_utils import FaceEmbedder
         from fizgig.web.gallery_likeness import dataset_pick
         self.face = FaceEmbedder("adaface")
-        chosen = dataset_pick(str(folder))
+        chosen = checked_references(folder, references) if references is not None else dataset_pick(str(folder))
         candidates = [Path(folder) / name for name in chosen] if chosen else pictures(folder)[:24]
         self.references, self.names = [], []
         self.sources = []
@@ -143,7 +154,7 @@ def comparison(raw, turbo, dest):
 
 class Lab:
     def __init__(self, output, name, flags, folder, start, settings, raw_every=None, identity_first=False,
-                 trigger=""):
+                 trigger="", references=None):
         self.identity_first = identity_first
         self.smart, self.trigger = "smart" in flags, trigger
         # Old CLI launches omit the interval and keep the full paired sweep.
@@ -155,6 +166,7 @@ class Lab:
         self.directory.mkdir(parents=True, exist_ok=True)
         self.path = self.directory / "report.json"
         self.folder, self.flags, self.scorer = folder, flags, None
+        self.references = references
         self.disabled = False
         self.stop = False
         self.report = {"name": name, "settings": settings, "profile": [], "checks": []}
@@ -409,7 +421,7 @@ class Lab:
                 if self.scorer is None:
                     import torch
                     with torch.random.fork_rng(devices=[]):
-                        self.scorer = Scorer(self.folder)
+                        self.scorer = Scorer(self.folder, self.references) if self.references else Scorer(self.folder)
                         self.scorer.protected = self.smart
                 self.report["references"] = self.scorer.names
                 if self.smart:

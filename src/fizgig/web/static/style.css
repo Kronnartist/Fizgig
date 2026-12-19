@@ -3343,7 +3343,25 @@ label[title]:has(.tip-mark) { cursor: help; }
 
 /* Krea 2 experiment planner */
 /* In-app guide for the Krea 2 fork. Uses the active theme, including light and high-contrast themes. */
-#k2Start[hidden], .k2-guide [hidden] {display:none}
+#k2Start[hidden], .k2-guide [hidden], .k2-auto [hidden] {display:none}
+.k2-auto {padding:14px 18px; border-left:3px solid var(--accent); line-height:1.45; overflow-wrap:anywhere}
+.k2-auto-head {display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px; justify-content:space-between}
+.k2-auto .field-hint {display:block; margin:6px 0 0}
+.k2-auto .field-hint:empty {display:none}
+.k2-auto strong {color:var(--success-text); font-size:10pt}
+.k2-auto .caution {color:var(--warning-text, var(--accent-text)); font-weight:600}
+#k2AutoSummary {border-top:1px solid var(--border); margin-top:12px; padding-top:12px}
+.k2-auto dl {display:grid; grid-template-columns:max-content minmax(0,1fr); gap:5px 18px; margin:10px 0}
+.k2-auto dt {color:var(--text-secondary)}
+.k2-auto dd {margin:0}
+.k2-auto summary {color:var(--accent-text); cursor:pointer; padding:4px 0}
+.k2-auto details p {margin:5px 0; white-space:pre-line; font-size:10pt}
+@media (max-width:540px) {
+  .k2-auto {padding:12px}
+  .k2-auto dl {grid-template-columns:minmax(0,1fr); gap:0}
+  .k2-auto dt {margin-top:7px}
+  #k2AutoSetup {width:100%; white-space:normal}
+}
 #k2Start, .k2-guide button {font:inherit; cursor:pointer; color:var(--accent-text); border:1px solid var(--border);
   border-radius:6px; background:var(--bg-raised); padding:7px 11px}
 #k2Start {font-size:10pt; font-weight:600; border-color:var(--accent)}

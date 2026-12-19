@@ -295,6 +295,7 @@ function triggerCheckBlock() {
 function renderSections(tab, host) {
   host.innerHTML = "";
   if (tab === "training" && S.family === "krea2" && typeof krea2Lab === "function") {
+    if (typeof k2AutoCard === "function") host.append(k2AutoCard());
     if (typeof k2Guide === "function") host.append(k2Guide());
     host.append(krea2Lab());
   }
@@ -1055,6 +1056,7 @@ async function refreshState() {
     d.style.display = extras.some((c) => c.style.display !== "none") ? "" : "none";
   });
   turboFollow();
+  if (S.family === "krea2" && typeof k2AutoStatus === "function") k2AutoStatus();
   if (S.family === "krea2" && typeof k2GuideState === "function") k2GuideState(hidden);
   if (S.state.pending) setTimeout(refreshStateSoon, 2500);   // a note still being worked out (the fine-tune plan)
 }
@@ -6931,7 +6933,7 @@ function prepTest() {
 // A different training folder picked on Start: its subjects (one subject, an ordinary LoRA) and regularisation
 // sets start over for every model, instead of the last run's carrying into a new training (Peter, 4 Dec 2026). The
 // same list as families/form.py's FOLDER_KEYS; the server clears every model's saved copy too.
-const FOLDER_KEYS = ["FAMILY_SUBJECTS", "FAMILY_MULTICONCEPT", "FAMILY_CONCEPT_COUNT", "FAMILY_CONCEPT_DIR",
+const FOLDER_KEYS = ["KREA2_AUTO_REFS", "FAMILY_SUBJECTS", "FAMILY_MULTICONCEPT", "FAMILY_CONCEPT_COUNT", "FAMILY_CONCEPT_DIR",
   "FAMILY_CONCEPT_DIR3", "FAMILY_CONCEPT_DIR4", "FAMILY_CONCEPT_BALANCE", "FAMILY_SUBJECT_KIND2",
   "FAMILY_SUBJECT_KIND3", "FAMILY_SUBJECT_KIND4", "FAMILY_DOP_TRIGGER2", "FAMILY_DOP_CLASS2",
   "FAMILY_DOP_TRIGGER3", "FAMILY_DOP_CLASS3", "FAMILY_DOP_TRIGGER4", "FAMILY_DOP_CLASS4",
